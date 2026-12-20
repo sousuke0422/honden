@@ -405,6 +405,7 @@ lean_path() {   # 隠す道具の名… → 抜いた道の dir を出す
       n=${f##*/}; hide=0
       case " $* " in *" jq "*) [ "$n" = jq ] && hide=1 ;; esac
       case " $* " in *" python3 "*) case "$n" in python3*) hide=1 ;; esac ;; esac
+      case " $* " in *" $n "*) hide=1 ;; esac
       [ "$hide" = 1 ] && continue
       [ -e "$tmp/$n" ] || ln -s "$f" "$tmp/$n"
     done
@@ -494,4 +495,15 @@ reads_failed() {
     run env PATH="$STUB:$(lean_path jq)" $enc bash "$FAKE/scripts/first_setup.sh" --fetch --yes
     picks_ok_rc5 || { echo "環境: $enc"; echo "$output"; return 1; }
   done
+}
+
+@test "flock(1) が道に無くても、道具の確かめは足りぬと言わず通る（macOS には util-linux の flock が無い）" {
+  rm -f "$STUB/flock"
+  LEAN=$(lean_path flock)
+  ! PATH="$STUB:$LEAN" command -v flock
+  run env PATH="$STUB:$LEAN" bash "$FAKE/scripts/first_setup.sh" --fetch --yes
+  assert_success
+  refute_output --partial "flock が無い"
+  refute_output --partial "件足りぬ"
+  assert_output --partial "六本とも数が合うた"
 }

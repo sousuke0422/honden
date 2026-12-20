@@ -253,7 +253,8 @@ need() {
 
 need tmux tmux "陣を組む"
 need curl curl "配りと生死の確かめ"
-need flock util-linux "芯の二重起動を防ぐ"
+# flock(1)（util-linux）は問わぬ。芯の二重起動は芯が flock(2) を直に撃って防ぎ、honden status も
+# libc の flock(2) で錠を見る。script にも外の flock を撃つ所は無い（macOS には flock(1) が無い）。
 need git git "取り込みと持ち場の見張り"
 # 照らしの道具。coreutils の sha256sum が無く、macOS の shasum が在れば、それで代える（出力の形は同じ）
 sha256() { if have sha256sum; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
