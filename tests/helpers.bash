@@ -136,15 +136,27 @@ fake_cosign() {
 }
 
 #   stub_curl_release [札]
+#
+# 出し物の API は、環境変数で応えを決める（既定は /releases/latest が 200 で札を返す）:
+#   API_LATEST_CODE / API_LATEST_BODY   /releases/latest の応え
+#   API_LIST_CODE / API_LIST_BODY       /releases?per_page=… の応え（既定は 404）
+#   API_CURL_FAIL=1                     API へは届かず curl が倒れる（通信の失敗）
+# `-w '\n%{http_code}'` が付いた時は、本物と同じく本文の後ろへ状態を足す。
 stub_curl_release() {
   local tag="${1:-v9.9.9}"
   {
     echo '#!/usr/bin/env bash'
     echo 'printf "curl" >> "$CALLS"; for a in "$@"; do printf " %s" "$a" >> "$CALLS"; done; printf "\n" >> "$CALLS"'
-    echo 'url=""; out=""'
-    echo 'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac; done'
+    echo 'url=""; out=""; wflag=0'
+    echo 'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; -w) wflag=1; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac; done'
     echo "case \"\$url\" in"
-    echo "  *api.github.com*) printf '{\"tag_name\": \"$tag\"}\\n'; exit 0 ;;"
+    echo '  *api.github.com*)'
+    echo '     [ "${API_CURL_FAIL:-0}" = 1 ] && exit 7'
+    echo '     case "$url" in'
+    echo "       *releases/latest*) tagjson='{\"tag_name\": \"$tag\"}'; code=\"\${API_LATEST_CODE:-200}\"; body=\"\${API_LATEST_BODY-\$tagjson}\" ;;"
+    echo '       *) code="${API_LIST_CODE:-404}"; body="${API_LIST_BODY-}" ;;'
+    echo '     esac'
+    echo '     printf "%s" "$body"; [ "$wflag" = 1 ] && printf "\n%s" "$code"; exit 0 ;;'
     echo '  *releases/download/*)'
     echo '     name="${url##*/}"'
     echo '     [ -f "$SERVE/$name" ] || exit 22'

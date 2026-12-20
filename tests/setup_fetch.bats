@@ -128,11 +128,97 @@ run_fetch() { run bash "$FAKE/scripts/first_setup.sh" --fetch --yes; }
   [ ! -e "$FAKE/bin/honden" ]
 }
 
-@test "出し物が無ければ、建てよと言う（黙って古い物を置かぬ）" {
-  stub curl 22 ""
+# 一覧の応え（新しい順）。tag_name → draft → prerelease の並びは GitHub の応えと同じ
+release_json() {   # 札 draft prerelease
+  printf '{"id": 1, "tag_name": "%s", "name": "%s", "draft": %s, "prerelease": %s, "assets": [{"name": "x", "uploader": {"login": "u"}}]}' "$1" "$1" "$2" "$3"
+}
+
+@test "出し物が一つも無ければ、建てよと言う（黙って古い物を置かぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200 API_LIST_BODY='[]'
   run_fetch
   assert_failure
-  assert_output --partial "出し物が見当たらぬ"
+  assert_output --partial "出し物が無い"
+  refute_output --partial "断られた"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "**出し物が全て prerelease なら、一覧から最新を採って降ろす**（課題 #91）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.5 false true), $(release_json v9.9.9-rc.4 false true)]"
+  run_fetch
+  assert_success
+  assert_output --partial "仮の版（prerelease）を降ろす: v9.9.9-rc.5"
+  assert_output --partial "降ろす版: v9.9.9-rc.5"
+  assert_output --partial "署名は我らの物である"
+  assert_output --partial "六本とも数が合うた"
+  [ -x "$FAKE/bin/honden" ]
+}
+
+@test "一覧では draft を飛ばし、その次の物を採る" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.6 true true), $(release_json v9.9.9-rc.5 false true)]"
+  run_fetch
+  assert_success
+  assert_output --partial "降ろす版: v9.9.9-rc.5"
+  refute_output --partial "v9.9.9-rc.6"
+}
+
+@test "一覧が draft だけなら、出し物が無いと言う" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.6 true true)]"
+  run_fetch
+  assert_failure
+  assert_output --partial "出し物が無い"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "正式版が在れば latest をそのまま使い、一覧は引かぬ・仮の版の知らせも出さぬ" {
+  run_fetch
+  assert_success
+  assert_output --partial "降ろす版: v9.9.9"
+  refute_output --partial "仮の版"
+  run bash -c "grep -c 'per_page' '$CALLS' || true"
+  assert_output "0"
+}
+
+@test "**403 は「無い」と言わず、断られたと言う**（回数の制限）" {
+  export API_LATEST_CODE=403 API_LATEST_BODY='{"message": "API rate limit exceeded"}'
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  assert_output --partial "回数の制限"
+  refute_output --partial "出し物が無い"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "429 も断られたと言う・一覧が 403 の時も同じ" {
+  export API_LATEST_CODE=429
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  export API_LATEST_CODE=404 API_LIST_CODE=403
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  refute_output --partial "出し物が無い"
+}
+
+@test "通信が倒れた時は、届かなんだと言う（無いとは言わぬ）" {
+  export API_CURL_FAIL=1
+  run_fetch
+  assert_failure
+  assert_output --partial "届かなんだ"
+  refute_output --partial "出し物が無い"
+}
+
+@test "仮の版でも署名が認められねば一つも置かぬ（検めは弱めぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.5 false true)]"
+  fake_cosign v3.1.3 1
+  run_fetch
+  assert_failure
+  assert_output --partial "署名が我らの物と認められなんだ"
+  [ ! -e "$FAKE/bin/honden" ]
 }
 
 @test "配っておらぬ土地では降ろさぬ" {
@@ -303,4 +389,109 @@ run_fetch() { run bash "$FAKE/scripts/first_setup.sh" --fetch --yes; }
   assert_failure
   assert_output --partial "検めを通らなんだ"
   [ ! -e "$FAKE/bin/honden" ]
+}
+
+# ── 一覧の読み方（jq・python3・どちらも無い時の awk）。**三つの道が同じ答えを出す** ──
+#
+# 道具を隠すため、/usr/bin と /bin の物を写しの道へ並べ、隠す物だけを抜く。
+# 道が違っても決まりは同じ: tag_name が空でない文字列で、draft が true でない最初の物。
+lean_path() {   # 隠す道具の名… → 抜いた道の dir を出す
+  local d="$BATS_FILE_TMPDIR/lean-$(printf '%s-' "$@")" f n hide
+  if [ ! -d "$d" ]; then
+    # 並べて回されても半端な物を見せぬよう、別名で作り終えてから名を替える
+    local tmp="$d.$$"
+    mkdir -p "$tmp"
+    for f in /usr/bin/* /bin/*; do
+      n=${f##*/}; hide=0
+      case " $* " in *" jq "*) [ "$n" = jq ] && hide=1 ;; esac
+      case " $* " in *" python3 "*) case "$n" in python3*) hide=1 ;; esac ;; esac
+      [ "$hide" = 1 ] && continue
+      [ -e "$tmp/$n" ] || ln -s "$f" "$tmp/$n"
+    done
+    mv "$tmp" "$d" 2>/dev/null || rm -r "$tmp"
+  fi
+  printf '%s' "$d"
+}
+
+# 三つの道（jq／python3／awk）で同じ一覧を走らせ、道ごとに $1（検めの関数）を当てる
+run_fetch_three_ways() {
+  local check="$1" way
+  for way in jq python3 awk; do
+    rm -f "$FAKE/bin/honden" "$FAKE/bin/honden-bot" "$FAKE/bin/honden-watch" "$FAKE/bin/honden-parse" "$FAKE/bin/honden-kill" "$FAKE/bin/honden-cage"
+    case "$way" in
+      jq)      LEAN=$(lean_path python3) ;;
+      python3) LEAN=$(lean_path jq) ;;
+      awk)     LEAN=$(lean_path jq python3) ;;
+    esac
+    run env PATH="$STUB:$LEAN" bash "$FAKE/scripts/first_setup.sh" --fetch --yes
+    "$check" || { echo "道: $way"; echo "$output"; return 1; }
+  done
+}
+
+picks_ok_rc5() { [ "$status" -eq 0 ] && [[ "$output" == *"降ろす版: v9.9.9-rc.5"* ]] && [[ "$output" != *"v9.9.9-rc.6"* ]]; }
+refuses_none() { [ "$status" -ne 0 ] && [[ "$output" == *"出し物が無い"* ]] && [[ "$output" != *"降ろす版"* ]] && [[ "$output" != *"v9.9.9-rc.6"* ]]; }
+
+@test "**キーの並びが違う一覧でも draft の札を採らぬ**（三つの道）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  # draft → prerelease → tag_name の並び。一つ目は draft
+  export API_LIST_BODY='[{"draft": true, "prerelease": true, "tag_name": "v9.9.9-rc.6"}, {"draft": false, "prerelease": true, "tag_name": "v9.9.9-rc.5"}]'
+  run_fetch_three_ways picks_ok_rc5
+}
+
+@test "**draft の後に tag_name が null の項目が続いても、draft の札を採らぬ**（三つの道）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY='[{"tag_name": "v9.9.9-rc.6", "draft": true, "prerelease": true}, {"tag_name": null, "draft": false, "prerelease": false}]'
+  run_fetch_three_ways refuses_none
+}
+
+@test "**draft だけの一覧は、三つの道とも出し物が無いと言う**" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.6 true true), $(release_json v9.9.9-rc.7 true false)]"
+  run_fetch_three_ways refuses_none
+}
+
+@test "三つの道とも、draft を飛ばして次の物を、入れ子の中の名に惑わされず採る" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY='[{"tag_name": "v9.9.9-rc.6", "draft": true, "prerelease": true, "body": "\"tag_name\": \"v0.0.1\""}, {"assets": [{"name": "x", "tag_name": "v0.0.2"}], "tag_name": "v9.9.9-rc.5", "prerelease": true, "draft": false}]'
+  run_fetch_three_ways picks_ok_rc5
+}
+
+# ── 読めなかったのと、読めて無かったのは別の話（三つの道が同じ答え） ──
+
+reads_failed() {
+  [ "$status" -ne 0 ] && [[ "$output" == *"一覧を読めなんだ"* ]] && [[ "$output" != *"出し物が無い"* ]] \
+    && [[ "$output" != *"降ろす版"* ]] && [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "**壊れた一覧は、三つの道とも「読めなんだ」で止まる**（「出し物が無い」と言わぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  local body
+  for body in \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false, "prerelease": tr' \
+    '<html><body>rate limited</body></html>' \
+    '{"message": "not a list"}' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false}] 余り' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false}}' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false, "body": "閉じぬ文字列}]' \
+    ''; do
+    export API_LIST_BODY="$body"
+    run_fetch_three_ways reads_failed || { echo "一覧: $body"; return 1; }
+  done
+}
+
+@test "読めて空の一覧は、読めなんだではなく「出し物が無い」" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200 API_LIST_BODY='[]'
+  run_fetch_three_ways refuses_none
+}
+
+@test "**python3 の道は、端末の文字コードに左右されず日本語の本文を読む**（LC_ALL=C・euc_jp）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY='[{"tag_name": "v9.9.9-rc.6", "draft": true, "prerelease": true, "body": "日本語の本文：下書き"}, {"tag_name": "v9.9.9-rc.5", "draft": false, "prerelease": true, "body": "日本語の本文：試し版。署名の検めは変わらぬ"}]'
+  local enc
+  for enc in "LC_ALL=C" "PYTHONIOENCODING=euc_jp" "LC_ALL=C PYTHONIOENCODING=euc_jp"; do
+    rm -f "$FAKE/bin/honden" "$FAKE/bin/honden-bot" "$FAKE/bin/honden-watch" "$FAKE/bin/honden-parse" "$FAKE/bin/honden-kill" "$FAKE/bin/honden-cage"
+    # shellcheck disable=SC2086
+    run env PATH="$STUB:$(lean_path jq)" $enc bash "$FAKE/scripts/first_setup.sh" --fetch --yes
+    picks_ok_rc5 || { echo "環境: $enc"; echo "$output"; return 1; }
+  done
 }

@@ -23,7 +23,7 @@ import { config as ntfyConfig, ntfySink, topicWarning } from './notify/ntfy';
 import { parseLine, listenArgs, streamUrl, backoffMs, receive } from './notify/listen';
 import { VERSION, isPrerelease } from './version';
 import {
-  BINARIES, SUMS, platformOf, planFor, decide, tagFrom, verify, parseSums, releaseApiUrl, assetUrl,
+  BINARIES, SUMS, platformOf, planFor, decide, verify, parseSums, assetUrl, resolveRelease, prereleaseNotice, type ApiAnswer,
 } from './update';
 import { BUNDLE, SKIP_FLAG, signCheck, verifyArgs, readVerify, parseCosignVersion } from './sign';
 import { check as reviewCheck, render as renderReview, parseTally } from './review';
@@ -3538,28 +3538,33 @@ async function runUpdate(checkOnly: boolean, yes: boolean, skipSig: boolean): Pr
     };
   }
 
-  let tag: string | null = null;
-  try {
-    const r = await fetch(releaseApiUrl(), {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `honden/${VERSION}` },
-    });
-    if (r.ok) tag = tagFrom(await r.json());
-    else if (r.status !== 404) return { code: EXIT_SYSTEM, err: `  出し物を訊けなんだ（HTTP ${r.status}）。` };
-  } catch (e) {
-    return { code: EXIT_SYSTEM, err: `  出し物へ届かなんだ: ${e instanceof Error ? e.message : String(e)}` };
-  }
+  // 版の引き方は first_setup.sh --fetch と同じ決まり（update.ts の resolveRelease）
+  const found = await resolveRelease(async (url): Promise<ApiAnswer> => {
+    try {
+      const r = await fetch(url, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': `honden/${VERSION}` },
+      });
+      return { status: r.status, json: r.ok ? await r.json() : null };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+  if (found.kind === 'unreachable') return { code: EXIT_SYSTEM, err: `  ${found.message}` };
+  if (found.kind === 'none') return { code: EXIT_OK, out: `  ${found.message}` };
+  const tag = found.tag;
+  // 仮の版を降ろす時は、一行で知らせる
+  const preLine = found.prerelease ? `  ▲ ${prereleaseNotice(tag)}\n` : '';
 
   const d = decide(tag);
   if (d.kind === 'current') return { code: EXIT_OK, out: `  いまの版で最新である（${VERSION}）。` };
   if (d.kind === 'ahead')
     return { code: EXIT_OK, out: `  手元のほうが新しい（${VERSION} > ${d.latest}）。被せぬ。` };
-  if (d.kind === 'unknown') return { code: EXIT_OK, out: `  ${d.message}` };
 
   const plan = planFor(d.tag, plat);
   if (checkOnly) {
     return {
       code: EXIT_OK,
-      out: [`  ${plan.current} → ${plan.tag} が出ておる。`, ...plan.items.map((i) => `    ${i.asset}`),
+      out: preLine + [`  ${plan.current} → ${plan.tag} が出ておる。`, ...plan.items.map((i) => `    ${i.asset}`),
         '  取り替えるには honden update --yes'].join('\n'),
     };
   }
@@ -3567,10 +3572,14 @@ async function runUpdate(checkOnly: boolean, yes: boolean, skipSig: boolean): Pr
     return {
       code: EXIT_OK,
       out:
+        preLine +
         `  ${plan.current} → ${plan.tag} が出ておる。取り替えるなら --yes を付けられよ。\n` +
         '  ※ 数（SHA256）は照らすが、**署名は無い**。守れるのは壊れと途中切れまでである。',
     };
   }
+
+  // ── 仮の版は、降ろしを始める前に知らせる（署名で断られる道でも、先に出ておる） ──
+  if (preLine) process.stderr.write(preLine);
 
   // ── 取る。数の紙を先に取り、揃わぬなら一つも置かぬ ──
   const dir = join(REPO_ROOT, 'bin');
@@ -3753,7 +3762,7 @@ function notifyAfterNudge(dbPath: string | undefined): void {
     // 仮の版なら、そう名乗る。**己が試し物であることを黙らせぬ**——
     // 出し物の口（/releases/latest）は仮の版を返さぬゆえ、ここで黙ると
     // 「更新は無い」と「そもそも降りてこぬ」の区別が付かなくなる。
-    const mark = isPrerelease(VERSION) ? '（仮の版。honden update には降りてこぬ）' : '';
+    const mark = isPrerelease(VERSION) ? '（仮の版。正式版が出ておれば honden update には降りてこぬ）' : '';
     return emit({ code: EXIT_OK, out: `honden ${VERSION}${mark}` });
   }
 

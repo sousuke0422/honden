@@ -347,10 +347,138 @@ else
     case "$(uname -m)" in x86_64|amd64) ARCH=x64 ;; aarch64|arm64) ARCH=arm64 ;; *) die "$(uname -m) 向けは配っておらぬ。--build で建てられよ" ;; esac
     info "土地: $OS-$ARCH"
 
-    TAG=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-          | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4)
-    [ -n "${TAG:-}" ] || die "出し物が見当たらぬ。まだ一つも出しておらぬなら --build で建てられよ"
+    # ── 降ろす版を引く。**src/update.ts の resolveRelease と同じ決まり** ──
+    #
+    #   (1) /releases/latest を引く。
+    #   (2) 404 なら /releases?per_page=… から、draft を除いた最新（prerelease を含む）を採る。
+    #       /releases/latest は prerelease を返さぬゆえ、出し物が全て prerelease の間は
+    #       ここを通らねば何も降りぬ（課題 #91）。
+    #   (3) 一覧が空なら「出し物が無い」。403・429・通信の失敗は「届かなんだ／断られた」で、
+    #       **無いのとは言い分ける**（回数の制限を、無いと取り違えて建てよと勧めぬ）。
+    #
+    # 署名と数の検めは、ここで採った札の後ろで、変わらず全部通す。
+    api_get() {   # $1 = URL。API_CODE（通信が倒れたら 000）と API_BODY を置く
+      local out
+      if out=$(curl -sSL -H 'Accept: application/vnd.github+json' -w '\n%{http_code}' "$1" 2>/dev/null); then
+        API_CODE=${out##*$'\n'}; API_BODY=${out%$'\n'*}
+      else
+        API_CODE=000; API_BODY=""
+      fi
+    }
+    # 一覧（標準入力の JSON の配列）から、draft でない最初の札を「札 true|false」で出す。
+    # 三つの道は同じ決まりである:
+    #   ・tag_name が空でない文字列で、draft が true でない最初の物を採る。
+    #   ・一覧が JSON の配列として読めぬ時は、何も出さず**終了状態 1** を返す（「無い」とは別の話）。
+    #   ・読めて、採れる物が無い時は、何も出さず終了状態 0 を返す。
+    pick_release() {
+      if have jq; then
+        # -n と inputs: 入力が空でも、後ろに余りがあっても「読めなんだ」で倒れる（他の二つの道と揃える）
+        jq -rn '[inputs] | if length != 1 then error("not one value") else .[0] end | if type != "array" then error("not an array") else . end
+               | first(.[] | select(type == "object" and .draft != true and (.tag_name | type == "string") and .tag_name != ""))
+               | "\(.tag_name) \(.prerelease == true)"' 2>/dev/null
+      elif have python3; then
+        # **バイト列のまま読む**（json が UTF-8 と見て解く）。sys.stdin だと端末の文字コード
+        # （LC_ALL=C や EUC-JP）で解かれ、本文の日本語で倒れる。
+        python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin.buffer)
+except Exception:
+    sys.exit(1)
+if not isinstance(d, list):
+    sys.exit(1)
+for r in d:
+    if isinstance(r, dict) and r.get("draft") is not True and isinstance(r.get("tag_name"), str) and r["tag_name"]:
+        print(r["tag_name"], "true" if r.get("prerelease") is True else "false")
+        break
+' 2>/dev/null
+      else
+        # 何も無い時の代わり。**項目ごとに状態を持つ**——配列の中の一つ目の {…}（深さ 2）の
+        # 直下のキーだけを見て、閉じる所で採るか決める。キーの並びにも、入れ子の物にも左右されぬ。
+        # 末まで走り、括弧が釣り合い・文字列が閉じ・配列で始まって終わる時だけ答える
+        # （他の二つの道と同じ入力に同じ答えを返すため、途中で採れても読み切るまで出さぬ）。
+        awk '
+          BEGIN { RS = "\001"; seen = 0; bad = 0; picked = "" }
+          function skipws() { while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++ }
+          function readstr(   out, ch) {   # i は開きの " の次。閉じの " の次へ進める
+            out = ""
+            while (i <= n) {
+              ch = substr(s, i, 1)
+              if (ch == "\\") { out = out substr(s, i, 2); i += 2; continue }
+              if (ch == "\"") { i++; closed = 1; return out }
+              out = out ch; i++
+            }
+            closed = 0
+            return out
+          }
+          {
+            seen = 1
+            s = $0; n = length(s); i = 1; depth = 0; started = 0
+            while (i <= n && !bad) {
+              c = substr(s, i, 1)
+              if (c ~ /[ \t\r\n]/) { i++; continue }
+              if (!started && c != "[") { bad = 1; break }
+              if (started && depth == 0) { bad = 1; break }   # 閉じた後に余りがある
+              if (c == "\"") {
+                i++; str = readstr()
+                if (!closed) { bad = 1; break }
+                if (depth != 2) continue
+                j = i; while (j <= n && substr(s, j, 1) ~ /[ \t\r\n]/) j++
+                if (substr(s, j, 1) != ":") continue
+                i = j + 1; skipws(); v = substr(s, i, 1)
+                if (v == "\"") { i++; val = readstr(); if (!closed) { bad = 1; break }; isstr = 1 }
+                else if (v == "{" || v == "[") { continue }
+                else { val = ""; while (i <= n && substr(s, i, 1) !~ /[ \t\r\n,}\]]/) { val = val substr(s, i, 1); i++ }; isstr = 0 }
+                if (str == "tag_name") { if (isstr) t = val }
+                else if (str == "draft") d = (val == "true")
+                else if (str == "prerelease") p = (val == "true") ? "true" : "false"
+                continue
+              }
+              if (c == "{" || c == "[") {
+                depth++; stack[depth] = c; started = 1
+                if (depth == 2 && c == "{") { t = ""; d = 0; p = "false" }
+              } else if (c == "}" || c == "]") {
+                if (depth < 1 || stack[depth] != ((c == "}") ? "{" : "[")) { bad = 1; break }
+                if (depth == 2 && c == "}" && !d && t != "" && picked == "") picked = t " " p
+                depth--
+              }
+              i++
+            }
+            if (depth != 0 || !started) bad = 1
+          }
+          END {
+            if (!seen || bad) exit 1
+            if (picked != "") print picked
+          }'
+      fi
+    }
+    api_refused() {
+      local why="HTTP $API_CODE"
+      [ "$API_CODE" = 000 ] && why="通信が倒れた"
+      die "API に届かなんだ／断られた（${why}）。回数の制限の恐れがある。しばらく置いてから、もう一度。出し物の有る無しは、まだ分からぬ"
+    }
+    TAG=""; PRERELEASE=false
+    api_get "https://api.github.com/repos/$REPO/releases/latest"
+    case "$API_CODE" in
+      200) TAG=$(printf '%s' "$API_BODY" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4) ;;
+      404) ;;
+      *) api_refused ;;
+    esac
+    if [ -z "$TAG" ]; then
+      api_get "https://api.github.com/repos/$REPO/releases?per_page=30"
+      [ "$API_CODE" = 200 ] || api_refused
+      # 一覧から、draft でない最初の物を採る（GitHub は新しい順に返す）。
+      # **JSON として読める道具を先に使う**（jq → python3）。どちらも無い時だけ awk で読む。
+      # 読めなかったのと、読めて無かったのは別の話である。前者は「無い」と言わぬ。
+      picked=$(printf '%s' "$API_BODY" | pick_release) \
+        || die "一覧を読めなんだ（JSON の配列として解けぬ）。出し物の有る無しは、まだ分からぬ。しばらく置いてから、もう一度"
+      [ -n "$picked" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
+      TAG=${picked% *}; PRERELEASE=${picked#* }
+    fi
+    [ -n "$TAG" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
+    if [ "$PRERELEASE" = true ]; then
+      warn "仮の版（prerelease）を降ろす: $TAG。/releases/latest は prerelease を返さぬゆえ、一覧から採った"
+    fi
     info "降ろす版: $TAG"
 
     TMPD=$(mktemp -d) || die "作業場を作れなんだ"
