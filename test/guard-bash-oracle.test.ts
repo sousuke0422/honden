@@ -41,7 +41,9 @@ describe('記録の形（箱を要さぬ）', () => {
 });
 
 describe.skipIf(why !== undefined)(`箱の中の bash を物差しにする${why ? `（飛ばす: ${why}）` : ''}`, () => {
-  const controls = runControls();
+  // 飛ばす時も bun は describe の本体を走らせて試験を登録する。箱の無い土地（macOS など）で
+  // 箱の物を建てに行かぬよう、飛ばす時は陽性対照を撃たぬ
+  const controls = why === undefined ? runControls() : [];
 
   test.each(controls.map((c) => [c.name, c] as const))('陽性対照: %s', (_name, c) => {
     expect(c.ok, `緩めた箱: ${JSON.stringify(c.loosened)}\n記録係の箱: ${JSON.stringify(c.boxed)}`).toBe(true);
