@@ -117,10 +117,6 @@ describe('decide — 降りるべきか', () => {
   test('**己のほうが新しければ被せぬ**（手元で建てて先へ進んでおる時）', () => {
     expect(decide('v0.0.1')).toEqual({ kind: 'ahead', latest: 'v0.0.1' });
   });
-
-  test('札が取れなんだら、分からぬと言う（黙って現状維持にせぬ）', () => {
-    expect(decide(null).kind).toBe('unknown');
-  });
 });
 
 describe('tagFrom', () => {

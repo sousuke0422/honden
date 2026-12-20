@@ -3559,7 +3559,6 @@ async function runUpdate(checkOnly: boolean, yes: boolean, skipSig: boolean): Pr
   if (d.kind === 'current') return { code: EXIT_OK, out: `  いまの版で最新である（${VERSION}）。` };
   if (d.kind === 'ahead')
     return { code: EXIT_OK, out: `  手元のほうが新しい（${VERSION} > ${d.latest}）。被せぬ。` };
-  if (d.kind === 'unknown') return { code: EXIT_OK, out: `  ${d.message}` };
 
   const plan = planFor(d.tag, plat);
   if (checkOnly) {
@@ -3578,6 +3577,9 @@ async function runUpdate(checkOnly: boolean, yes: boolean, skipSig: boolean): Pr
         '  ※ 数（SHA256）は照らすが、**署名は無い**。守れるのは壊れと途中切れまでである。',
     };
   }
+
+  // ── 仮の版は、降ろしを始める前に知らせる（署名で断られる道でも、先に出ておる） ──
+  if (preLine) process.stderr.write(preLine);
 
   // ── 取る。数の紙を先に取り、揃わぬなら一つも置かぬ ──
   const dir = join(REPO_ROOT, 'bin');
@@ -3669,7 +3671,6 @@ async function runUpdate(checkOnly: boolean, yes: boolean, skipSig: boolean): Pr
   return {
     code: EXIT_OK,
     out:
-      preLine +
       `  ${plan.tag} を置いた（${BINARIES.length} 本・${SUMS} と照合済み${sig.kind === 'verify' ? '・署名検証済み' : '・**署名は検めておらぬ**'}）。\n` +
       '  走っておる芯は古い実体を持ったままである。次に立つ時から新しくなる。',
   };

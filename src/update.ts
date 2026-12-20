@@ -131,8 +131,7 @@ export function planFor(tag: string, p: Platform): Plan {
 export type Decision =
   | { kind: 'current' }
   | { kind: 'ahead'; latest: string }
-  | { kind: 'update'; tag: string }
-  | { kind: 'unknown'; message: string };
+  | { kind: 'update'; tag: string };
 
 /**
  * 降りるべきか。
@@ -140,8 +139,7 @@ export type Decision =
  * **「己のほうが新しい」を別に扱う。** 手元で建てて先へ進んでおる時に
  * 黙って古い物を被せれば、直したばかりの物が消える。
  */
-export function decide(latestTag: string | null): Decision {
-  if (!latestTag) return { kind: 'unknown', message: '出し物が見当たらぬ（まだ一つも出しておらぬか、届かなんだ）' };
+export function decide(latestTag: string): Decision {
   if (isNewer(latestTag, VERSION)) return { kind: 'update', tag: latestTag };
   if (isNewer(VERSION, latestTag)) return { kind: 'ahead', latest: latestTag };
   return { kind: 'current' };
@@ -168,7 +166,7 @@ export type ReleaseLookup =
   /** API に届かなんだ、または断られた。**出し物が無いのとは別の話** */
   | { kind: 'unreachable'; message: string };
 
-export const NO_RELEASE_MESSAGE = '出し物が無い（まだ一つも出しておらぬ）。手元で建てられよ（--build）';
+export const NO_RELEASE_MESSAGE = '出し物が無い（まだ一つも出しておらぬ）。手元で建てられよ（bun run build:all、または scripts/first_setup.sh --build）';
 
 function unreachable(a: ApiAnswer): ReleaseLookup {
   const why = 'error' in a ? a.error : `HTTP ${a.status}`;

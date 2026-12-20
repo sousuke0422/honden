@@ -365,6 +365,68 @@ else
         API_CODE=000; API_BODY=""
       fi
     }
+    # 一覧（標準入力の JSON の配列）から、draft でない最初の札を「札 true|false」で出す。無ければ何も出さぬ。
+    # 三つの道は同じ決まりである: tag_name が空でない文字列で、draft が true でない物。
+    pick_release() {
+      if have jq; then
+        jq -r 'first(.[] | select(.draft != true and (.tag_name | type == "string") and .tag_name != ""))
+               | "\(.tag_name) \(.prerelease == true)"' 2>/dev/null
+      elif have python3; then
+        python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for r in d if isinstance(d, list) else []:
+    if isinstance(r, dict) and r.get("draft") is not True and isinstance(r.get("tag_name"), str) and r["tag_name"]:
+        print(r["tag_name"], "true" if r.get("prerelease") is True else "false")
+        break
+' 2>/dev/null
+      else
+        # 何も無い時の代わり。**項目ごとに状態を持つ**——配列の中の一つ目の {…}（深さ 2）の
+        # 直下のキーだけを見て、閉じる所で採るか決める。キーの並びにも、入れ子の物にも左右されぬ。
+        awk '
+          BEGIN { RS = "\001" }
+          function skipws() { while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++ }
+          function readstr(   out, ch) {   # i は開きの " の次。閉じの " の次へ進める
+            out = ""
+            while (i <= n) {
+              ch = substr(s, i, 1)
+              if (ch == "\\") { out = out substr(s, i, 2); i += 2; continue }
+              if (ch == "\"") { i++; break }
+              out = out ch; i++
+            }
+            return out
+          }
+          {
+            s = $0; n = length(s); i = 1; depth = 0
+            while (i <= n) {
+              c = substr(s, i, 1)
+              if (c == "\"") {
+                i++; str = readstr()
+                if (depth != 2) continue
+                j = i; while (j <= n && substr(s, j, 1) ~ /[ \t\r\n]/) j++
+                if (substr(s, j, 1) != ":") continue
+                i = j + 1; skipws(); v = substr(s, i, 1)
+                if (v == "\"") { i++; val = readstr(); isstr = 1 }
+                else if (v == "{" || v == "[") { continue }
+                else { val = ""; while (i <= n && substr(s, i, 1) !~ /[ \t\r\n,}\]]/) { val = val substr(s, i, 1); i++ }; isstr = 0 }
+                if (str == "tag_name") { if (isstr) t = val }
+                else if (str == "draft") d = (val == "true")
+                else if (str == "prerelease") p = (val == "true") ? "true" : "false"
+                continue
+              }
+              if (c == "{" || c == "[") { depth++; if (depth == 2 && c == "{") { t = ""; d = 0; p = "false" } }
+              else if (c == "}" || c == "]") {
+                if (depth == 2 && c == "}" && !d && t != "") { print t, p; exit }
+                depth--
+              }
+              i++
+            }
+          }'
+      fi
+    }
     api_refused() {
       local why="HTTP $API_CODE"
       [ "$API_CODE" = 000 ] && why="通信が倒れた"
@@ -380,13 +442,9 @@ else
     if [ -z "$TAG" ]; then
       api_get "https://api.github.com/repos/$REPO/releases?per_page=30"
       [ "$API_CODE" = 200 ] || api_refused
-      # tag_name → draft → prerelease の順に並ぶ（asset の中に同じ名は無い）。draft でない最初の物を採る
-      picked=$(printf '%s' "$API_BODY" \
-        | grep -oE '"(tag_name|draft|prerelease)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' \
-        | awk '
-            /"tag_name"/   { t=$0; sub(/^[^:]*:[[:space:]]*"/, "", t); sub(/".*$/, "", t); next }
-            /"draft"/      { d = ($0 ~ /true/) ? 1 : 0; next }
-            /"prerelease"/ { if (!d && t != "") { print t, (($0 ~ /true/) ? "true" : "false"); exit } }')
+      # 一覧から、draft でない最初の物を採る（GitHub は新しい順に返す）。
+      # **JSON として読める道具を先に使う**（jq → python3）。どちらも無い時だけ awk で読む。
+      picked=$(printf '%s' "$API_BODY" | pick_release)
       [ -n "$picked" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
       TAG=${picked% *}; PRERELEASE=${picked#* }
     fi
