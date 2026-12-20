@@ -22,7 +22,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# readlink -f と resolve が返す物理の道に揃えて所有を判定する。
+# real_path と resolve が返す物理の道に揃えて所有を判定する。
 SHELF="$(cd "$ROOT/skills" && pwd -P)"
 
 c()   { printf '\033[%sm%s\033[0m' "$1" "$2"; }
@@ -51,6 +51,24 @@ shelf_skills() {
     [ "$name" = vendor ] && continue
     echo "$name"
   done | sort -u
+}
+
+# `readlink -f` の代わり。macOS の古い readlink は -f を受けぬゆえ、link を己で辿り、
+# 物理の道（pwd -P と同じ形）を返す。輪は 40 段で止める。
+real_path() {
+  local p="$1" n=0 dir
+  while [ -L "$p" ] && [ "$n" -lt 40 ]; do
+    dir="$(cd -P "$(dirname "$p")" 2>/dev/null && pwd)" || return 1
+    p="$(readlink "$p")" || return 1
+    case "$p" in /*) ;; *) p="$dir/$p" ;; esac
+    n=$((n + 1))
+  done
+  if [ -d "$p" ]; then
+    (cd -P "$p" && pwd)
+  else
+    dir="$(cd -P "$(dirname "$p")" 2>/dev/null && pwd)" || return 1
+    printf '%s/%s\n' "$dir" "$(basename "$p")"
+  fi
 }
 
 resolve() { # <名> → 実体の道（無ければ空）
@@ -99,7 +117,7 @@ for n in "${PICK[@]}"; do
   tgt="$DEST/$n"
 
   if [ -L "$tgt" ]; then
-    cur=$(readlink -f "$tgt" 2>/dev/null || true)
+    cur=$(real_path "$tgt" 2>/dev/null || true)
     case "$cur" in
       "$SHELF"/*) ;;
       *) warn "$n は他所の link を指しておる。触らぬ"; continue ;;

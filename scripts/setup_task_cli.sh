@@ -70,13 +70,17 @@ fi
 
 # tarball の名は版を含むゆえ、**検めた紙から**引く。api の答えから組むと、
 # 紙に載っておらぬ名を降ろして「照らされぬまま置く」道が開く。
+# `sha256sum` は coreutils の物。無ければ macOS の `shasum -a 256` に倒す（出力の形は同じ）。
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
 TARBALL=$(grep -oE 'task-[0-9][^ ]*-x86_64-unknown-linux-gnu\.tar\.gz$' "$TMPD/SHA256SUMS" | head -1)
 [ -n "${TARBALL:-}" ] || die "数の紙に linux-gnu の tarball が載っておらぬ"
 n=$(grep -cE " \*?${TARBALL//./\\.}\$" "$TMPD/SHA256SUMS")
 [ "$n" -eq 1 ] || die "紙の中で $TARBALL が $n 行ある。形が読めぬゆえ置かぬ"
 
 curl -fsSL -o "$TMPD/$TARBALL" "$base/$TARBALL" || die "$TARBALL を降ろせなんだ"
-( cd "$TMPD" && grep -E " \*?${TARBALL//./\\.}\$" SHA256SUMS | sha256sum -c --quiet - ) \
+( cd "$TMPD" && grep -E " \*?${TARBALL//./\\.}\$" SHA256SUMS | sha256 -c --status - ) \
   || die "数が合わぬ。**置いておらぬ**"
 ok "数が合うた（$TARBALL）"
 

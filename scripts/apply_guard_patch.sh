@@ -176,7 +176,11 @@ if ! extras="$(trailer_extras <"$MSG")"; then
   stop "commit 文の trailer が「$ASSISTED」の一行だけでない（訳: $(tr '\n' ' ' <<<"$extras")）"
 fi
 
-actual="$(sha256sum "$PATCH" | cut -d' ' -f1)"
+# `sha256sum` は coreutils の物。無ければ macOS の `shasum -a 256` に倒す（出力の形は同じ）。
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+actual="$(sha256 "$PATCH" | cut -d' ' -f1)"
 [[ "$actual" == "$SHA256" ]] || stop "patch の sha256 が合わぬ（渡された: $SHA256 / 実の: $actual）"
 
 numstat="$(g apply --numstat "$PATCH")" || stop "patch を読めぬ（git apply --numstat が落ちた）"

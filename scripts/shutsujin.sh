@@ -86,6 +86,15 @@ die() { echo "  $(c '1;31' '✗') $*" >&2; exit 1; }
 #
 # 一度受けてから照らす。**パイプを作らねば、この筋は消える。**
 grepq()  { grep -qE  -- "$1" <<<"$2"; }
+# 待ち受けておる TCP の口の一覧。`ss` は iproute2 の物で macOS に無いゆえ、無ければ
+# netstat の LISTEN の行に倒す（口は `127.0.0.1.3000` や `*.3000` の形で出る）。
+listening_tcp() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltn 2>/dev/null || true
+  else
+    netstat -an -p tcp 2>/dev/null | grep -i listen || true
+  fi
+}
 grepqi() { grep -qiE -- "$1" <<<"$2"; }
 
 banner() {
@@ -368,7 +377,7 @@ up() {
     tmux new-window -d -t "=$SESSION_AGENTS" -n core -c "$ROOT" \
       "while true; do HONDEN_DB='$DB' HONDEN_TMUX_SESSION='$SESSION_AGENTS,$SESSION_SHOGUN' '$ROOT/bin/honden-watch' \
          --path '$CORE_SIGNAL' --lock '$CORE_LOCK' -- '$HONDEN_BIN' nudge; \
-         echo \"[\$(date -Is)] 芯が落ちた。3 秒後に立て直す\"; sleep 3; done"
+         echo \"[\$(date +%Y-%m-%dT%H:%M:%S%z)] 芯が落ちた。3 秒後に立て直す\"; sleep 3; done"
     sleep 1
     if grepq '^core$' "$(tmux list-windows -t "=$SESSION_AGENTS" -F '#{window_name}' 2>/dev/null || true)"; then
       ok "芯を起こした（旧環境の watcher 9 本ぶん）"
@@ -417,7 +426,7 @@ earpiece() {
   qdb=$(printf '%q' "$DB"); qhonden=$(printf '%q' "$HONDEN_BIN")
   tmux new-window -d -t "=$SESSION_AGENTS" -n ntfy -c "$ROOT" \
     "while true; do HONDEN_DB=$qdb $qhonden ntfy listen; \
-       echo \"[\$(date -Is)] 耳が落ちた。5 秒後に張り直す\"; sleep 5; done"
+       echo \"[\$(date +%Y-%m-%dT%H:%M:%S%z)] 耳が落ちた。5 秒後に張り直す\"; sleep 5; done"
   sleep 1
   if grepq '^ntfy$' "$(tmux list-windows -t "=$SESSION_AGENTS" -F '#{window_name}' 2>/dev/null || true)"; then
     ok "携帯からの耳を立てた（topic は設定に在り）"
@@ -531,7 +540,7 @@ viewer() {
 
   # 口が塞がっておるのに我らが応えぬ——**よその者が座っておる**。
   # 二本目を立てても輪の中で失敗を刷り続けるだけゆえ、立てぬ。
-  if grepq "[.:]$VIEWER_PORT[[:space:]]" "$(ss -ltn 2>/dev/null || true)"; then
+  if grepq "[.:]$VIEWER_PORT[[:space:]]" "$(listening_tcp)"; then
     warn "口 $VIEWER_PORT によその者が座っておる。別の口で開かれよ:"
     echo "      HONDEN_DASHBOARD_PORT=<番号> bash shutsujin_departure.sh viewer"
     return 0
@@ -555,7 +564,7 @@ viewer() {
   if ! tmux new-window -d -t "=$SESSION_AGENTS" -n viewer -c "$ROOT" \
     "n=0; while [ \$n -lt 5 ]; do HONDEN_DB=$qdb $qhonden dashboard --serve \
        --port $qport --host $qhost && break; \
-       n=\$((n+1)); echo \"[\$(date -Is)] 戦況の窓が落ちた（\$n/5）。3 秒後に立て直す\"; sleep 3; done; \
+       n=\$((n+1)); echo \"[\$(date +%Y-%m-%dT%H:%M:%S%z)] 戦況の窓が落ちた（\$n/5）。3 秒後に立て直す\"; sleep 3; done; \
      if [ \$n -ge 5 ]; then echo '五度倒れたゆえ諦めた。この窓は残す——何があったか読まれよ。'; \
      else echo '止めよとの合図を受けた。窓は残す（立て直すなら shutsujin_departure.sh viewer）。'; fi; exec bash"; then
     warn "窓を開けなんだ（tmux が受け付けぬ）"
@@ -608,7 +617,7 @@ status() {
   echo "  戦況の窓"
   if viewer_alive "$VIEWER_HOST" "$VIEWER_PORT"; then
     echo "    応えておる — http://$VIEWER_HOST:$VIEWER_PORT"
-  elif grepq "[.:]$VIEWER_PORT[[:space:]]" "$(ss -ltn 2>/dev/null || true)"; then
+  elif grepq "[.:]$VIEWER_PORT[[:space:]]" "$(listening_tcp)"; then
     echo "    口 $VIEWER_PORT は塞がっておるが、我らではない（よその者）"
   else
     echo "    応えぬ（口 $VIEWER_PORT）"
