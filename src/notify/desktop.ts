@@ -19,6 +19,13 @@
  * 読む。WSL から書いた UTF-8 の日本語は化ける——最初の試し撃ちで実際に化けた。
  * `-EncodedCommand`（UTF-16LE の base64）なら、ファイルを置かず符号系にも
  * 依らぬ。中身が無傷で届くことを文字符号で確かめてある。
+ *
+ * # macOS は osascript。**題と本文は argv で渡し、AppleScript の字には埋めぬ**
+ *
+ * 通知の中身は配下が書いた文である。AppleScript の文字列へ差し込むと、`"` や `\` や
+ * 改行で字面が切れ、`do shell script` などの命が走りうる（escape を誤れば注入になる）。
+ * ゆえに script は**固定の三行**とし、題と本文は `on run argv` の引数で受ける。
+ * 引数は文字列の値として届くだけで、script の字としては読まれぬ。
  */
 import type { Notice, Sink } from '../notify';
 
@@ -71,6 +78,31 @@ export function encode(ps: string): string {
   return Buffer.from(ps, 'utf16le').toString('base64');
 }
 
+/**
+ * osascript に渡す固定の script。**ここへは通知の中身を一字も入れぬ。**
+ * `argv` の 1 番目は番兵（下の注）、2 番目が題、3 番目が本文。
+ */
+export const OSASCRIPT_LINES = [
+  'on run argv',
+  'display notification (item 3 of argv) with title (item 2 of argv)',
+  'end run',
+] as const;
+
+/** osascript の引数。純関数ゆえ試験できる。 */
+export function osascriptArgs(n: Notice): string[] {
+  // 押した先は、macOS の通知には押せるボタンが無いので、本文の末尾に添える。
+  const body = n.url ? `${n.body}\n${n.url}` : n.body;
+  return [
+    'osascript',
+    ...OSASCRIPT_LINES.flatMap((line) => ['-e', line]),
+    // **番兵。** script の後ろの最初の字を、必ず旗でない物にする。題が `-` で始まっても、
+    // osascript の旗として読まれず、そのまま argv の値になる。
+    'honden',
+    n.title,
+    body,
+  ];
+}
+
 export interface Runner {
   (args: string[]): { ok: boolean; detail?: string };
 }
@@ -88,13 +120,19 @@ const realRun: Runner = (args) => {
 /**
  * 卓上の送り口。
  *
+ * macOS では osascript の `display notification`。それ以外（WSL を含む）は PowerShell で、
+ * 振る舞いは変えておらぬ。
+ *
  * Windows が居らぬ機（真の Linux 等）では `powershell.exe` が無く、
  * **黙って成功と言わぬ**——落ちたと言う。届かなんだ報せを届いたことにすれば、
  * 見張りが嘘をつく。
  */
-export function desktopSink(run: Runner = realRun): Sink {
+export function desktopSink(run: Runner = realRun, platform: string = process.platform): Sink {
   return {
     name: 'desktop',
-    send: (n) => run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', encode(script(n))]),
+    send: (n) =>
+      platform === 'darwin'
+        ? run(osascriptArgs(n))
+        : run(['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', encode(script(n))]),
   };
 }

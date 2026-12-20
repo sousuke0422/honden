@@ -5,9 +5,10 @@
  * 通知の作りを壊さぬ**。通知は殿の目に入る唯一の細道ゆえ、狼少年にすれば
  * 見張りが無いのと同じになる。
  */
+import { existsSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { pending, streakNotice, dispatch, NOTIFY_ACTION, type Notice, type Sink } from '../src/notify';
-import { esc, toastXml, script, encode, desktopSink } from '../src/notify/desktop';
+import { esc, toastXml, script, encode, desktopSink, osascriptArgs, OSASCRIPT_LINES } from '../src/notify/desktop';
 import { openStore, tx, journal } from '../src/store';
 
 const VIEWER = 'http://127.0.0.1:8788';
@@ -135,7 +136,7 @@ describe('卓上の送り口 — 配下の書いた文が作りを壊さぬ', ()
   });
 
   test('**届かねば落ちたと言う**（黙って成功と言わぬ）', () => {
-    const sink = desktopSink(() => ({ ok: false, detail: 'powershell.exe が無い' }));
+    const sink = desktopSink(() => ({ ok: false, detail: 'powershell.exe が無い' }), 'linux');
     const r = sink.send({ title: 't', body: 'b', key: 'k' });
     expect(r.ok).toBe(false);
     expect(r.detail).toContain('powershell.exe');
@@ -146,12 +147,104 @@ describe('卓上の送り口 — 配下の書いた文が作りを壊さぬ', ()
     const sink = desktopSink((args) => {
       got = args;
       return { ok: true };
-    });
+    }, 'linux');
     sink.send({ title: '殿へ', body: '裁可を', url: 'http://x', key: 'k' });
     expect(got[0]).toBe('powershell.exe');
     expect(got).toContain('-EncodedCommand');
     const ps = Buffer.from(got.at(-1)!, 'base64').toString('utf16le');
     expect(ps).toContain('殿へ'); // 日本語が無傷で渡る
+  });
+});
+
+describe('osascriptArgs — macOS の通知。中身は argv で渡し、script の字には埋めぬ', () => {
+  // 配下が書いた文を想定した、壊しに来る字。
+  const NASTY = [
+    '"quoted" \\ back\\slash',
+    'two\nlines\r\nand\ttab',
+    '$(touch /tmp/pwned) `touch /tmp/pwned` ${HOME}',
+    '" & (do shell script "touch /tmp/pwned") & "',
+    "'; do shell script \"touch /tmp/pwned\"; '",
+    '-e -l JavaScript --help',
+    '日本語の題 — “smart” ‘quotes’ 🔔',
+    '',
+  ];
+  const notice = (title: string, body: string, url?: string): Notice => ({ title, body, url, key: 'k' });
+
+  test('script は固定の三行で、通知の中身を一字も含まぬ', () => {
+    const baseline = osascriptArgs(notice('t', 'b')).slice(0, -3);
+    for (const text of NASTY) {
+      const args = osascriptArgs(notice(text, text, 'http://127.0.0.1:8788'));
+      // 番兵・題・本文の三つを除いた前半は、中身に依らず同じ
+      expect(args.slice(0, -3)).toEqual(baseline);
+      // 前半（命と script の行）のどこにも、中身の字が現れぬ
+      const head = args.slice(0, -3).join('\n');
+      if (text) expect(head.includes(text)).toBe(false);
+    }
+    expect(baseline.filter((_, i) => i >= 2 && i % 2 === 0)).toEqual([...OSASCRIPT_LINES]);
+    expect(baseline[0]).toBe('osascript');
+  });
+
+  test('題と本文は、そのままの字で argv の最後の二つに載る', () => {
+    for (const text of NASTY) {
+      const args = osascriptArgs(notice(text, text));
+      expect(args.at(-3)).toBe('honden'); // 番兵
+      expect(args.at(-2)).toBe(text);
+      expect(args.at(-1)).toBe(text);
+    }
+  });
+
+  test('押した先は本文の末尾へ添える（無ければ添えぬ）', () => {
+    expect(osascriptArgs(notice('t', 'b', 'http://x')).at(-1)).toBe('b\nhttp://x');
+    expect(osascriptArgs(notice('t', 'b')).at(-1)).toBe('b');
+  });
+
+  test('題が - で始まっても、番兵が先に立つので旗として読まれぬ', () => {
+    const args = osascriptArgs(notice('--help', '-e'));
+    const sentinel = args.indexOf('honden');
+    expect(args.slice(sentinel)).toEqual(['honden', '--help', '-e']);
+    // 番兵より前の `-e` は、固定の script の行の前にだけ在る
+    expect(args.slice(0, sentinel).filter((a) => a === '-e')).toHaveLength(OSASCRIPT_LINES.length);
+  });
+
+  test('macOS では osascript へ、それ以外は PowerShell のまま', () => {
+    const seen: string[][] = [];
+    const run = (args: string[]) => {
+      seen.push(args);
+      return { ok: true };
+    };
+    desktopSink(run, 'darwin').send(notice('殿へ', '裁可を'));
+    desktopSink(run, 'linux').send(notice('殿へ', '裁可を'));
+    desktopSink(run, 'win32').send(notice('殿へ', '裁可を'));
+    expect(seen[0]![0]).toBe('osascript');
+    expect(seen[1]![0]).toBe('powershell.exe');
+    expect(seen[2]![0]).toBe('powershell.exe');
+    expect(seen[0]).toEqual(osascriptArgs(notice('殿へ', '裁可を')));
+  });
+
+  // 実物の osascript で、中身が script の字として読まれぬ事を確かめる（macOS だけ）。
+  // 通知は出さず、同じ受け方（on run argv）で値をそのまま返させる。
+  test.skipIf(process.platform !== 'darwin')('実物の osascript でも、中身は値のまま届き命は走らぬ', () => {
+    const marker = `/tmp/honden-osascript-${process.pid}`;
+    const evil = `" & (do shell script "touch ${marker}") & "`;
+    const p = Bun.spawnSync(
+      [
+        'osascript',
+        '-e',
+        'on run argv',
+        '-e',
+        'return (item 3 of argv) & "|" & (item 2 of argv)',
+        '-e',
+        'end run',
+        'honden',
+        evil,
+        'a\nb $(id)',
+      ],
+      { stdout: 'pipe', stderr: 'pipe' },
+    );
+    const out = new TextDecoder().decode(p.stdout);
+    expect(p.success).toBe(true);
+    expect(out).toContain('a\nb $(id)|' + evil);
+    expect(existsSync(marker)).toBe(false); // 命が走っておれば、この file ができる
   });
 });
 
