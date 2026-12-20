@@ -156,7 +156,16 @@ case "$UNAME_S" in
     else
       info "Linux"
     fi ;;
-  Darwin) info "macOS $(sw_vers -productVersion 2>/dev/null || echo '')" ;;
+  Darwin)
+    info "macOS $(sw_vers -productVersion 2>/dev/null || echo '')"
+    # **macOS の /bin/bash は 3.2 で止まっておる。** honden の書は bash 4 以上の構え
+    # （連想配列など）に頼り、頭は `#!/usr/bin/env bash` ゆえ道の先の bash が使われる。
+    # Homebrew の bash を道の先に置いておらねば、ここで止める。
+    bash_ver="$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"' 2>/dev/null || echo 0)"
+    if [ "${bash_ver%%.*}" -lt 4 ] 2>/dev/null || [ -z "${bash_ver}" ]; then
+      die "道の先の bash が古い（${bash_ver}）。macOS の /bin/bash は 3.2 で止まっておる。brew install bash で入れ、$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin を PATH の先に置いてから打ち直されよ"
+    fi
+    info "bash ${bash_ver}（道の先）" ;;
   *) warn "見知らぬ土地である（$UNAME_S）。動くかは分からぬ" ;;
 esac
 note "土地: $UNAME_S"

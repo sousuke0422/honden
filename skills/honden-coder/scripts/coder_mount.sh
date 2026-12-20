@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Coder ワークスペースを SSHFS でローカルマウント/アンマウントする
 #
 # 前提: coder config-ssh 実行済み、sshfs インストール済み
