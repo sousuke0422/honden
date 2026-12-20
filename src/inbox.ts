@@ -31,6 +31,7 @@ import type { Database } from 'bun:sqlite';
 import { journal, tx, raiseSignal } from './store';
 import { roleOrNull } from './roster';
 import { checkReason } from './validate';
+import { parseSince } from './timestamp';
 import { externalAgent, externalCapabilityProblem, requireExternalCapability, NetworkError } from './external';
 
 export interface Message {
@@ -82,9 +83,8 @@ export function recent(db: Database, agent: string, opts: { limit?: number; sinc
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new NetworkError(400, 'limit must be an integer from 1 to 100');
   let since: string | null = null;
   if (opts.since !== undefined) {
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(opts.since) || !Number.isFinite(Date.parse(opts.since)))
-      throw new NetworkError(400, 'since must be an ISO 8601 timestamp with timezone');
-    since = new Date(opts.since).toISOString();
+    since = parseSince(opts.since);
+    if (since === null) throw new NetworkError(400, 'since must be an ISO 8601 timestamp with timezone');
   }
   return (db.query(`SELECT * FROM inbox WHERE agent = ?
     AND (? IS NULL OR julianday(created_at) > julianday(?))
@@ -465,15 +465,17 @@ export function ackFor(
  */
 export function deliver(
   db: Database,
-  msg: { id: string; agent: string; at: string; type: string; sender: string; body: string },
+  msg: { id: string; agent: string; at: string; type: string; sender: string; body: string; inReplyTo?: string; writtenBy?: string },
 ): void {
-  db.prepare('INSERT INTO inbox(id, agent, created_at, msg_type, sender, body, read) VALUES (?,?,?,?,?,?,0)').run(
+  db.prepare('INSERT INTO inbox(id, agent, created_at, msg_type, sender, body, read, in_reply_to, written_by) VALUES (?,?,?,?,?,?,0,?,?)').run(
     msg.id,
     msg.agent,
     msg.at,
     msg.type,
     msg.sender,
     msg.body,
+    msg.inReplyTo ?? null,
+    msg.writtenBy ?? null,
   );
 }
 
