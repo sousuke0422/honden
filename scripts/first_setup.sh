@@ -365,20 +365,29 @@ else
         API_CODE=000; API_BODY=""
       fi
     }
-    # 一覧（標準入力の JSON の配列）から、draft でない最初の札を「札 true|false」で出す。無ければ何も出さぬ。
-    # 三つの道は同じ決まりである: tag_name が空でない文字列で、draft が true でない物。
+    # 一覧（標準入力の JSON の配列）から、draft でない最初の札を「札 true|false」で出す。
+    # 三つの道は同じ決まりである:
+    #   ・tag_name が空でない文字列で、draft が true でない最初の物を採る。
+    #   ・一覧が JSON の配列として読めぬ時は、何も出さず**終了状態 1** を返す（「無い」とは別の話）。
+    #   ・読めて、採れる物が無い時は、何も出さず終了状態 0 を返す。
     pick_release() {
       if have jq; then
-        jq -r 'first(.[] | select(.draft != true and (.tag_name | type == "string") and .tag_name != ""))
+        # -n と inputs: 入力が空でも、後ろに余りがあっても「読めなんだ」で倒れる（他の二つの道と揃える）
+        jq -rn '[inputs] | if length != 1 then error("not one value") else .[0] end | if type != "array" then error("not an array") else . end
+               | first(.[] | select(type == "object" and .draft != true and (.tag_name | type == "string") and .tag_name != ""))
                | "\(.tag_name) \(.prerelease == true)"' 2>/dev/null
       elif have python3; then
+        # **バイト列のまま読む**（json が UTF-8 と見て解く）。sys.stdin だと端末の文字コード
+        # （LC_ALL=C や EUC-JP）で解かれ、本文の日本語で倒れる。
         python3 -c '
 import json, sys
 try:
-    d = json.load(sys.stdin)
+    d = json.load(sys.stdin.buffer)
 except Exception:
-    sys.exit(0)
-for r in d if isinstance(d, list) else []:
+    sys.exit(1)
+if not isinstance(d, list):
+    sys.exit(1)
+for r in d:
     if isinstance(r, dict) and r.get("draft") is not True and isinstance(r.get("tag_name"), str) and r["tag_name"]:
         print(r["tag_name"], "true" if r.get("prerelease") is True else "false")
         break
@@ -386,30 +395,38 @@ for r in d if isinstance(d, list) else []:
       else
         # 何も無い時の代わり。**項目ごとに状態を持つ**——配列の中の一つ目の {…}（深さ 2）の
         # 直下のキーだけを見て、閉じる所で採るか決める。キーの並びにも、入れ子の物にも左右されぬ。
+        # 末まで走り、括弧が釣り合い・文字列が閉じ・配列で始まって終わる時だけ答える
+        # （他の二つの道と同じ入力に同じ答えを返すため、途中で採れても読み切るまで出さぬ）。
         awk '
-          BEGIN { RS = "\001" }
+          BEGIN { RS = "\001"; seen = 0; bad = 0; picked = "" }
           function skipws() { while (i <= n && substr(s, i, 1) ~ /[ \t\r\n]/) i++ }
           function readstr(   out, ch) {   # i は開きの " の次。閉じの " の次へ進める
             out = ""
             while (i <= n) {
               ch = substr(s, i, 1)
               if (ch == "\\") { out = out substr(s, i, 2); i += 2; continue }
-              if (ch == "\"") { i++; break }
+              if (ch == "\"") { i++; closed = 1; return out }
               out = out ch; i++
             }
+            closed = 0
             return out
           }
           {
-            s = $0; n = length(s); i = 1; depth = 0
-            while (i <= n) {
+            seen = 1
+            s = $0; n = length(s); i = 1; depth = 0; started = 0
+            while (i <= n && !bad) {
               c = substr(s, i, 1)
+              if (c ~ /[ \t\r\n]/) { i++; continue }
+              if (!started && c != "[") { bad = 1; break }
+              if (started && depth == 0) { bad = 1; break }   # 閉じた後に余りがある
               if (c == "\"") {
                 i++; str = readstr()
+                if (!closed) { bad = 1; break }
                 if (depth != 2) continue
                 j = i; while (j <= n && substr(s, j, 1) ~ /[ \t\r\n]/) j++
                 if (substr(s, j, 1) != ":") continue
                 i = j + 1; skipws(); v = substr(s, i, 1)
-                if (v == "\"") { i++; val = readstr(); isstr = 1 }
+                if (v == "\"") { i++; val = readstr(); if (!closed) { bad = 1; break }; isstr = 1 }
                 else if (v == "{" || v == "[") { continue }
                 else { val = ""; while (i <= n && substr(s, i, 1) !~ /[ \t\r\n,}\]]/) { val = val substr(s, i, 1); i++ }; isstr = 0 }
                 if (str == "tag_name") { if (isstr) t = val }
@@ -417,13 +434,21 @@ for r in d if isinstance(d, list) else []:
                 else if (str == "prerelease") p = (val == "true") ? "true" : "false"
                 continue
               }
-              if (c == "{" || c == "[") { depth++; if (depth == 2 && c == "{") { t = ""; d = 0; p = "false" } }
-              else if (c == "}" || c == "]") {
-                if (depth == 2 && c == "}" && !d && t != "") { print t, p; exit }
+              if (c == "{" || c == "[") {
+                depth++; stack[depth] = c; started = 1
+                if (depth == 2 && c == "{") { t = ""; d = 0; p = "false" }
+              } else if (c == "}" || c == "]") {
+                if (depth < 1 || stack[depth] != ((c == "}") ? "{" : "[")) { bad = 1; break }
+                if (depth == 2 && c == "}" && !d && t != "" && picked == "") picked = t " " p
                 depth--
               }
               i++
             }
+            if (depth != 0 || !started) bad = 1
+          }
+          END {
+            if (!seen || bad) exit 1
+            if (picked != "") print picked
           }'
       fi
     }
@@ -444,7 +469,9 @@ for r in d if isinstance(d, list) else []:
       [ "$API_CODE" = 200 ] || api_refused
       # 一覧から、draft でない最初の物を採る（GitHub は新しい順に返す）。
       # **JSON として読める道具を先に使う**（jq → python3）。どちらも無い時だけ awk で読む。
-      picked=$(printf '%s' "$API_BODY" | pick_release)
+      # 読めなかったのと、読めて無かったのは別の話である。前者は「無い」と言わぬ。
+      picked=$(printf '%s' "$API_BODY" | pick_release) \
+        || die "一覧を読めなんだ（JSON の配列として解けぬ）。出し物の有る無しは、まだ分からぬ。しばらく置いてから、もう一度"
       [ -n "$picked" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
       TAG=${picked% *}; PRERELEASE=${picked#* }
     fi

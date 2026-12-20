@@ -455,3 +455,43 @@ refuses_none() { [ "$status" -ne 0 ] && [[ "$output" == *"出し物が無い"* ]
   export API_LIST_BODY='[{"tag_name": "v9.9.9-rc.6", "draft": true, "prerelease": true, "body": "\"tag_name\": \"v0.0.1\""}, {"assets": [{"name": "x", "tag_name": "v0.0.2"}], "tag_name": "v9.9.9-rc.5", "prerelease": true, "draft": false}]'
   run_fetch_three_ways picks_ok_rc5
 }
+
+# ── 読めなかったのと、読めて無かったのは別の話（三つの道が同じ答え） ──
+
+reads_failed() {
+  [ "$status" -ne 0 ] && [[ "$output" == *"一覧を読めなんだ"* ]] && [[ "$output" != *"出し物が無い"* ]] \
+    && [[ "$output" != *"降ろす版"* ]] && [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "**壊れた一覧は、三つの道とも「読めなんだ」で止まる**（「出し物が無い」と言わぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  local body
+  for body in \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false, "prerelease": tr' \
+    '<html><body>rate limited</body></html>' \
+    '{"message": "not a list"}' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false}] 余り' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false}}' \
+    '[{"tag_name": "v9.9.9-rc.5", "draft": false, "body": "閉じぬ文字列}]' \
+    ''; do
+    export API_LIST_BODY="$body"
+    run_fetch_three_ways reads_failed || { echo "一覧: $body"; return 1; }
+  done
+}
+
+@test "読めて空の一覧は、読めなんだではなく「出し物が無い」" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200 API_LIST_BODY='[]'
+  run_fetch_three_ways refuses_none
+}
+
+@test "**python3 の道は、端末の文字コードに左右されず日本語の本文を読む**（LC_ALL=C・euc_jp）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY='[{"tag_name": "v9.9.9-rc.6", "draft": true, "prerelease": true, "body": "日本語の本文：下書き"}, {"tag_name": "v9.9.9-rc.5", "draft": false, "prerelease": true, "body": "日本語の本文：試し版。署名の検めは変わらぬ"}]'
+  local enc
+  for enc in "LC_ALL=C" "PYTHONIOENCODING=euc_jp" "LC_ALL=C PYTHONIOENCODING=euc_jp"; do
+    rm -f "$FAKE/bin/honden" "$FAKE/bin/honden-bot" "$FAKE/bin/honden-watch" "$FAKE/bin/honden-parse" "$FAKE/bin/honden-kill" "$FAKE/bin/honden-cage"
+    # shellcheck disable=SC2086
+    run env PATH="$STUB:$(lean_path jq)" $enc bash "$FAKE/scripts/first_setup.sh" --fetch --yes
+    picks_ok_rc5 || { echo "環境: $enc"; echo "$output"; return 1; }
+  done
+}
