@@ -71,6 +71,15 @@ real_path() {
   fi
 }
 
+# dir を指す link を、仮の link で一度に置き換える旗。行き先が dir への link でも中へ入れぬ旗は、
+# GNU の mv では -T、BSD の mv（macOS）では -h である。OS の名でなく mv が -T を持つかで分ける
+# （GNU の mv では今と同じ命を撃つ）。
+if mv --help 2>&1 | grep -q -- '--no-target-directory'; then
+  MV_REPLACE_LINK=(-Tf)
+else
+  MV_REPLACE_LINK=(-fh)
+fi
+
 resolve() { # <名> → 実体の道（無ければ空）
   local n="$1"
   if [ -f "$SHELF/$n/SKILL.md" ]; then
@@ -135,7 +144,7 @@ for n in "${PICK[@]}"; do
     if [ "$cur" = "$src" ]; then ok "$n は繋ぎ済み"; else
       replacement="$DEST/.${n}.honden.$$"
       ln -s "$src" "$replacement" || die "$n の仮 link を作れぬ: $replacement"
-      if ! mv -Tf "$replacement" "$tgt"; then
+      if ! mv "${MV_REPLACE_LINK[@]}" "$replacement" "$tgt"; then
         rm -f "$replacement"
         die "$n の link を置き換えられぬ: $tgt"
       fi

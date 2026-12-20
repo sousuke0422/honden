@@ -282,3 +282,38 @@ setup() {
     [ "$(readlink "$target")" = "$other" ]
   done
 }
+
+@test "mv が -T を持たぬ土地（BSD）では -fh で、dir を指す link を中へ入れずに置き換える" {
+  # BSD の mv をまねる贋物: --help に --no-target-directory を出さず、-fh を受けたら
+  # 「行き先が dir への link なら辿らぬ」置き換え（GNU の -Tf と同じ意味）をする
+  mkdir -p "$HOME/bin" "$HOME/.agents/skills"
+  real_mv="$(command -v mv)"
+  cat > "$HOME/bin/mv" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >> "$HOME/mv.calls"
+case "\$1" in
+  --help) echo "usage: mv [-f | -i | -n] [-hv] source target" >&2; exit 64 ;;
+  -fh)
+    # 実の mv で同じ意味の置き換えをする（Linux の実の mv は -T、macOS の実の mv は -h）
+    if "$real_mv" --help 2>&1 | grep -q -- '--no-target-directory'; then
+      exec "$real_mv" -Tf "\$2" "\$3"
+    else
+      exec "$real_mv" -fh "\$2" "\$3"
+    fi ;;
+  *) echo "mv: illegal option" >&2; exit 64 ;;
+esac
+STUB
+  chmod +x "$HOME/bin/mv"
+  ln -s "$ROOT/skills/honden-coder" "$HOME/.agents/skills/skill-creator"
+
+  run env PATH="$HOME/bin:$PATH" bash "$ROOT/scripts/setup_skills.sh" --codex skill-creator
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"繋ぎ直した"* ]]
+  grep -q '^-fh ' "$HOME/mv.calls"
+  ! grep -q -- '-T' "$HOME/mv.calls"
+  # 置き換わった link は棚の skill-creator を指し、元の行き先（honden-coder）の中に link が入っておらぬ
+  [ "$(realp "$HOME/.agents/skills/skill-creator")" = "$(realp "$ROOT/skills/skill-creator")" ]
+  [ ! -e "$ROOT/skills/honden-coder/.skill-creator.honden.$$" ]
+  run bash -c "ls -a '$ROOT/skills/honden-coder' | grep -c honden\\."
+  [ "$output" = "0" ]
+}
