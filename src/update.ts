@@ -91,10 +91,16 @@ export function parseSums(text: string): { ok: true; sums: Map<string, string> }
   return { ok: true, sums };
 }
 
-/** 取りに行く先。**この二つ以外は組み立てぬ。** */
+/** 取りに行く先。**この三つ以外は組み立てぬ。** */
 export function releaseApiUrl(): string {
   return `https://api.github.com/repos/${REPO}/releases/latest`;
 }
+/** 一覧の口。`/releases/latest` が 404 の時だけ引く（出し物が全て prerelease の時）。 */
+export function releasesListUrl(perPage = RELEASES_PER_PAGE): string {
+  return `https://api.github.com/repos/${REPO}/releases?per_page=${perPage}`;
+}
+/** 一覧の 1 頁の件数。先頭から draft を除いて最初の物を採るだけゆえ、多く要らぬ。 */
+export const RELEASES_PER_PAGE = 30;
 export function assetUrl(tag: string, name: string): string {
   return `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 }
@@ -145,6 +151,79 @@ export function decide(latestTag: string | null): Decision {
 export function tagFrom(json: unknown): string | null {
   const t = (json as { tag_name?: unknown })?.tag_name;
   return typeof t === 'string' && t.trim() !== '' ? t.trim() : null;
+}
+
+/**
+ * 出し物の応え。`status` は HTTP の状態、`json` は本文（読めた時だけ）。
+ * 通信そのものが倒れた時は `error`。
+ */
+export type ApiAnswer = { status: number; json: unknown } | { error: string };
+
+/** 版の引きの結果。 */
+export type ReleaseLookup =
+  /** 見つけた。`prerelease` なら、降ろす前に一言知らせる物 */
+  | { kind: 'found'; tag: string; prerelease: boolean }
+  /** 出し物が無い（一覧が空、または draft だけ） */
+  | { kind: 'none'; message: string }
+  /** API に届かなんだ、または断られた。**出し物が無いのとは別の話** */
+  | { kind: 'unreachable'; message: string };
+
+export const NO_RELEASE_MESSAGE = '出し物が無い（まだ一つも出しておらぬ）。手元で建てられよ（--build）';
+
+function unreachable(a: ApiAnswer): ReleaseLookup {
+  const why = 'error' in a ? a.error : `HTTP ${a.status}`;
+  return {
+    kind: 'unreachable',
+    message: `API に届かなんだ／断られた（${why}）。回数の制限の恐れがある。しばらく置いてから、もう一度。出し物の有る無しは、まだ分からぬ`,
+  };
+}
+
+/**
+ * 降ろす版を引く。**入口が一つで、`first_setup.sh --fetch` も同じ決まりで引く。**
+ *
+ *   (1) `/releases/latest` を引く。
+ *   (2) 404 なら一覧（`/releases?per_page=…`）から、draft を除いた最新を採る。
+ *       **prerelease も含める。** `/releases/latest` は prerelease を返さぬゆえ、出し物が
+ *       全て prerelease の間は、ここを通らねば何も降りぬ。
+ *   (3) 一覧が空、または draft だけなら「出し物が無い」。403・429・通信の失敗・その他は
+ *       「届かなんだ／断られた」で、**無いのとは言い分けぬ**（回数の制限を無いと取り違えて
+ *       建てよと勧めぬ）。
+ *
+ * 署名と数の検めは、ここで採った札の後ろで、変わらず全部通す。
+ */
+export async function resolveRelease(get: (url: string) => Promise<ApiAnswer>): Promise<ReleaseLookup> {
+  const latest = await get(releaseApiUrl());
+  if ('error' in latest || (latest.status !== 200 && latest.status !== 404)) return unreachable(latest);
+  if (latest.status === 200) {
+    const tag = tagFrom(latest.json);
+    if (tag) return { kind: 'found', tag, prerelease: prereleaseFrom(latest.json) };
+  }
+  const list = await get(releasesListUrl());
+  if ('error' in list || list.status !== 200) return unreachable(list);
+  const picked = newestPublished(list.json);
+  if (!picked) return { kind: 'none', message: NO_RELEASE_MESSAGE };
+  return { kind: 'found', tag: picked.tag, prerelease: picked.prerelease };
+}
+
+/** 出し物の応えが prerelease か。 */
+export function prereleaseFrom(json: unknown): boolean {
+  return (json as { prerelease?: unknown })?.prerelease === true;
+}
+
+/** 一覧から draft を除き、先頭（GitHub は新しい順に返す）の札を採る。無ければ `null`。 */
+export function newestPublished(json: unknown): { tag: string; prerelease: boolean } | null {
+  if (!Array.isArray(json)) return null;
+  for (const r of json) {
+    if ((r as { draft?: unknown })?.draft === true) continue;
+    const tag = tagFrom(r);
+    if (tag) return { tag, prerelease: prereleaseFrom(r) };
+  }
+  return null;
+}
+
+/** prerelease を降ろす時の一行。 */
+export function prereleaseNotice(tag: string): string {
+  return `仮の版（prerelease）を降ろす: ${tag}。/releases/latest は prerelease を返さぬゆえ、一覧から採った`;
 }
 
 /** 降ろした物の検め。**一つでも違えば全部やめる。** */

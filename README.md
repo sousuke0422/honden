@@ -550,7 +550,8 @@ TLS は「いま通信している相手」しか守らない。
 - 読めない札（`latest`、`v1.2`、頭に 0 の付いた `01.2.3`）は「新しくない」と見る。壊れた札ひとつで全員が降りてこないようにするためである
 
 そして `-` を含む札は prerelease として出す。
-GitHub の `/releases/latest` は prerelease を外して返すので、`honden update` に alpha が降ってくることはない。
+GitHub の `/releases/latest` は prerelease を外して返すので、正式版が一つでも出ておれば、`honden update` に alpha が降ってくることはない。
+正式版が一つも無い間（`/releases/latest` が 404 の間）だけは、`honden update` も `scripts/first_setup.sh --fetch` も、一覧から draft を除いた最新（仮の版を含む）を採り、降ろす前に「仮の版を降ろす」と一行で知らせる。署名と数の検めは正式版と同じに通す。
 試すときは手で降ろす。
 
 ---

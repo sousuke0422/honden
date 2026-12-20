@@ -128,11 +128,97 @@ run_fetch() { run bash "$FAKE/scripts/first_setup.sh" --fetch --yes; }
   [ ! -e "$FAKE/bin/honden" ]
 }
 
-@test "出し物が無ければ、建てよと言う（黙って古い物を置かぬ）" {
-  stub curl 22 ""
+# 一覧の応え（新しい順）。tag_name → draft → prerelease の並びは GitHub の応えと同じ
+release_json() {   # 札 draft prerelease
+  printf '{"id": 1, "tag_name": "%s", "name": "%s", "draft": %s, "prerelease": %s, "assets": [{"name": "x", "uploader": {"login": "u"}}]}' "$1" "$1" "$2" "$3"
+}
+
+@test "出し物が一つも無ければ、建てよと言う（黙って古い物を置かぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200 API_LIST_BODY='[]'
   run_fetch
   assert_failure
-  assert_output --partial "出し物が見当たらぬ"
+  assert_output --partial "出し物が無い"
+  refute_output --partial "断られた"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "**出し物が全て prerelease なら、一覧から最新を採って降ろす**（課題 #91）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.5 false true), $(release_json v9.9.9-rc.4 false true)]"
+  run_fetch
+  assert_success
+  assert_output --partial "仮の版（prerelease）を降ろす: v9.9.9-rc.5"
+  assert_output --partial "降ろす版: v9.9.9-rc.5"
+  assert_output --partial "署名は我らの物である"
+  assert_output --partial "六本とも数が合うた"
+  [ -x "$FAKE/bin/honden" ]
+}
+
+@test "一覧では draft を飛ばし、その次の物を採る" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.6 true true), $(release_json v9.9.9-rc.5 false true)]"
+  run_fetch
+  assert_success
+  assert_output --partial "降ろす版: v9.9.9-rc.5"
+  refute_output --partial "v9.9.9-rc.6"
+}
+
+@test "一覧が draft だけなら、出し物が無いと言う" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.6 true true)]"
+  run_fetch
+  assert_failure
+  assert_output --partial "出し物が無い"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "正式版が在れば latest をそのまま使い、一覧は引かぬ・仮の版の知らせも出さぬ" {
+  run_fetch
+  assert_success
+  assert_output --partial "降ろす版: v9.9.9"
+  refute_output --partial "仮の版"
+  run bash -c "grep -c 'per_page' '$CALLS' || true"
+  assert_output "0"
+}
+
+@test "**403 は「無い」と言わず、断られたと言う**（回数の制限）" {
+  export API_LATEST_CODE=403 API_LATEST_BODY='{"message": "API rate limit exceeded"}'
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  assert_output --partial "回数の制限"
+  refute_output --partial "出し物が無い"
+  [ ! -e "$FAKE/bin/honden" ]
+}
+
+@test "429 も断られたと言う・一覧が 403 の時も同じ" {
+  export API_LATEST_CODE=429
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  export API_LATEST_CODE=404 API_LIST_CODE=403
+  run_fetch
+  assert_failure
+  assert_output --partial "断られた"
+  refute_output --partial "出し物が無い"
+}
+
+@test "通信が倒れた時は、届かなんだと言う（無いとは言わぬ）" {
+  export API_CURL_FAIL=1
+  run_fetch
+  assert_failure
+  assert_output --partial "届かなんだ"
+  refute_output --partial "出し物が無い"
+}
+
+@test "仮の版でも署名が認められねば一つも置かぬ（検めは弱めぬ）" {
+  export API_LATEST_CODE=404 API_LIST_CODE=200
+  export API_LIST_BODY="[$(release_json v9.9.9-rc.5 false true)]"
+  fake_cosign v3.1.3 1
+  run_fetch
+  assert_failure
+  assert_output --partial "署名が我らの物と認められなんだ"
+  [ ! -e "$FAKE/bin/honden" ]
 }
 
 @test "配っておらぬ土地では降ろさぬ" {

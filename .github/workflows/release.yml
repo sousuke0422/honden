@@ -58,9 +58,11 @@ jobs:
         # **仮の版（-rc.1 / -beta.1 / -alpha.1）を「最新」に据えぬ。**
         #
         # GitHub の `/releases/latest` は prerelease を外して返す。降ろす側は
-        # そこしか見ぬゆえ、ここで印を付ければ**安定版の使い手に alpha が
-        # 降ることは無い**。逆に印を付け忘れると、SemVer 上は
+        # まずそこを見るゆえ、ここで印を付ければ**正式版が在る間、安定版の使い手に
+        # alpha が降ることは無い**。逆に印を付け忘れると、SemVer 上は
         # `0.2.0-alpha.1 > 0.1.0` ゆえ全員に降ってしまう。
+        # なお正式版が一つも無い間（`/releases/latest` が 404 の間）は、降ろす側
+        # （`honden update` と `first_setup.sh --fetch`）が一覧から仮の版を採る（課題 #91）。
         run: |
           set -euo pipefail
           tag='${{ github.ref_name }}'

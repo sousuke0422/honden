@@ -8,7 +8,8 @@ import { describe, expect, test } from 'bun:test';
 import { VERSION, REPO, parseVersion, isNewer, compareVersions, isPrerelease } from '../src/version';
 import {
   BINARIES, SUMS, platformOf, assetName, parseSums, planFor, decide, tagFrom, verify,
-  releaseApiUrl, assetUrl,
+  releaseApiUrl, assetUrl, releasesListUrl, resolveRelease, newestPublished, prereleaseNotice,
+  NO_RELEASE_MESSAGE, type ApiAnswer,
 } from '../src/update';
 
 describe('版の比べ', () => {
@@ -239,5 +240,104 @@ describe('verify — 一つでも違えば一つも置かぬ', () => {
       expect(r.message).toContain('honden-linux-x64');
       expect(r.message).toContain('よそ者');
     }
+  });
+});
+
+describe('降ろす版の引き方（resolveRelease）', () => {
+  /** 贋の API。URL ごとの応えを返し、引いた URL を控える */
+  function fakeApi(answers: { latest: ApiAnswer; list?: ApiAnswer }) {
+    const calls: string[] = [];
+    const get = async (url: string): Promise<ApiAnswer> => {
+      calls.push(url);
+      if (url === releaseApiUrl()) return answers.latest;
+      if (url === releasesListUrl()) return answers.list ?? { status: 404, json: null };
+      throw new Error(`知らぬ口へ行った: ${url}`);
+    };
+    return { get, calls };
+  }
+  const rel = (tag: string, o: { draft?: boolean; prerelease?: boolean } = {}) => ({
+    tag_name: tag,
+    draft: o.draft ?? false,
+    prerelease: o.prerelease ?? false,
+  });
+
+  test('latest が在れば、それを採る（一覧は引かぬ・仮の版ではない）', async () => {
+    const api = fakeApi({ latest: { status: 200, json: rel('v1.2.3') } });
+    expect(await resolveRelease(api.get)).toEqual({ kind: 'found', tag: 'v1.2.3', prerelease: false });
+    expect(api.calls).toEqual([releaseApiUrl()]);
+  });
+
+  test('latest が 404 で、一覧に rc だけ在れば、最新の rc を採る（仮の版と分かる）', async () => {
+    const api = fakeApi({
+      latest: { status: 404, json: null },
+      list: { status: 200, json: [rel('v0.1.0-rc.5', { prerelease: true }), rel('v0.1.0-rc.4', { prerelease: true })] },
+    });
+    expect(await resolveRelease(api.get)).toEqual({ kind: 'found', tag: 'v0.1.0-rc.5', prerelease: true });
+    expect(api.calls).toEqual([releaseApiUrl(), releasesListUrl()]);
+  });
+
+  test('一覧では draft を飛ばして、その次を採る', async () => {
+    const api = fakeApi({
+      latest: { status: 404, json: null },
+      list: { status: 200, json: [rel('v0.1.0-rc.6', { draft: true, prerelease: true }), rel('v0.1.0-rc.5', { prerelease: true })] },
+    });
+    expect(await resolveRelease(api.get)).toEqual({ kind: 'found', tag: 'v0.1.0-rc.5', prerelease: true });
+  });
+
+  test('一覧が空なら「出し物が無い」', async () => {
+    const api = fakeApi({ latest: { status: 404, json: null }, list: { status: 200, json: [] } });
+    expect(await resolveRelease(api.get)).toEqual({ kind: 'none', message: NO_RELEASE_MESSAGE });
+  });
+
+  test('一覧が draft だけでも「出し物が無い」', async () => {
+    const api = fakeApi({
+      latest: { status: 404, json: null },
+      list: { status: 200, json: [rel('v0.1.0-rc.6', { draft: true, prerelease: true })] },
+    });
+    expect((await resolveRelease(api.get)).kind).toBe('none');
+  });
+
+  test('**403 は「無い」ではなく「断られた」**（回数の制限の恐れ。一覧へは進まぬ）', async () => {
+    const api = fakeApi({ latest: { status: 403, json: null } });
+    const r = await resolveRelease(api.get);
+    expect(r.kind).toBe('unreachable');
+    if (r.kind === 'unreachable') {
+      expect(r.message).toContain('断られた');
+      expect(r.message).toContain('回数の制限');
+      expect(r.message).toContain('HTTP 403');
+      expect(r.message).not.toContain(NO_RELEASE_MESSAGE);
+    }
+    expect(api.calls).toEqual([releaseApiUrl()]);
+  });
+
+  test('429・5xx・通信の失敗も「届かなんだ／断られた」', async () => {
+    for (const latest of [{ status: 429, json: null }, { status: 503, json: null }, { error: 'ECONNREFUSED' }] as ApiAnswer[]) {
+      const r = await resolveRelease(fakeApi({ latest }).get);
+      expect(r.kind).toBe('unreachable');
+    }
+  });
+
+  test('一覧が 403 でも「無い」と言わず「断られた」', async () => {
+    const r = await resolveRelease(fakeApi({ latest: { status: 404, json: null }, list: { status: 403, json: null } }).get);
+    expect(r.kind).toBe('unreachable');
+  });
+
+  test('latest が 200 でも札が読めねば、一覧へ進む', async () => {
+    const api = fakeApi({
+      latest: { status: 200, json: {} },
+      list: { status: 200, json: [rel('v0.1.0-rc.5', { prerelease: true })] },
+    });
+    expect(await resolveRelease(api.get)).toEqual({ kind: 'found', tag: 'v0.1.0-rc.5', prerelease: true });
+  });
+
+  test('一覧の先頭を採る（版の大小では選ばぬ。GitHub は新しい順）', () => {
+    expect(newestPublished([rel('v0.1.0-rc.2'), rel('v0.1.0-rc.9')])).toEqual({ tag: 'v0.1.0-rc.2', prerelease: false });
+    expect(newestPublished({})).toBeNull();
+    expect(newestPublished([{ draft: false }])).toBeNull();
+  });
+
+  test('一覧の口は repo の下の releases だけ・仮の版の知らせは札を含む', () => {
+    expect(releasesListUrl()).toBe(`https://api.github.com/repos/${REPO}/releases?per_page=30`);
+    expect(prereleaseNotice('v0.1.0-rc.5')).toContain('v0.1.0-rc.5');
   });
 });

@@ -347,10 +347,53 @@ else
     case "$(uname -m)" in x86_64|amd64) ARCH=x64 ;; aarch64|arm64) ARCH=arm64 ;; *) die "$(uname -m) 向けは配っておらぬ。--build で建てられよ" ;; esac
     info "土地: $OS-$ARCH"
 
-    TAG=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-          | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4)
-    [ -n "${TAG:-}" ] || die "出し物が見当たらぬ。まだ一つも出しておらぬなら --build で建てられよ"
+    # ── 降ろす版を引く。**src/update.ts の resolveRelease と同じ決まり** ──
+    #
+    #   (1) /releases/latest を引く。
+    #   (2) 404 なら /releases?per_page=… から、draft を除いた最新（prerelease を含む）を採る。
+    #       /releases/latest は prerelease を返さぬゆえ、出し物が全て prerelease の間は
+    #       ここを通らねば何も降りぬ（課題 #91）。
+    #   (3) 一覧が空なら「出し物が無い」。403・429・通信の失敗は「届かなんだ／断られた」で、
+    #       **無いのとは言い分ける**（回数の制限を、無いと取り違えて建てよと勧めぬ）。
+    #
+    # 署名と数の検めは、ここで採った札の後ろで、変わらず全部通す。
+    api_get() {   # $1 = URL。API_CODE（通信が倒れたら 000）と API_BODY を置く
+      local out
+      if out=$(curl -sSL -H 'Accept: application/vnd.github+json' -w '\n%{http_code}' "$1" 2>/dev/null); then
+        API_CODE=${out##*$'\n'}; API_BODY=${out%$'\n'*}
+      else
+        API_CODE=000; API_BODY=""
+      fi
+    }
+    api_refused() {
+      local why="HTTP $API_CODE"
+      [ "$API_CODE" = 000 ] && why="通信が倒れた"
+      die "API に届かなんだ／断られた（${why}）。回数の制限の恐れがある。しばらく置いてから、もう一度。出し物の有る無しは、まだ分からぬ"
+    }
+    TAG=""; PRERELEASE=false
+    api_get "https://api.github.com/repos/$REPO/releases/latest"
+    case "$API_CODE" in
+      200) TAG=$(printf '%s' "$API_BODY" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4) ;;
+      404) ;;
+      *) api_refused ;;
+    esac
+    if [ -z "$TAG" ]; then
+      api_get "https://api.github.com/repos/$REPO/releases?per_page=30"
+      [ "$API_CODE" = 200 ] || api_refused
+      # tag_name → draft → prerelease の順に並ぶ（asset の中に同じ名は無い）。draft でない最初の物を採る
+      picked=$(printf '%s' "$API_BODY" \
+        | grep -oE '"(tag_name|draft|prerelease)"[[:space:]]*:[[:space:]]*("[^"]*"|true|false)' \
+        | awk '
+            /"tag_name"/   { t=$0; sub(/^[^:]*:[[:space:]]*"/, "", t); sub(/".*$/, "", t); next }
+            /"draft"/      { d = ($0 ~ /true/) ? 1 : 0; next }
+            /"prerelease"/ { if (!d && t != "") { print t, (($0 ~ /true/) ? "true" : "false"); exit } }')
+      [ -n "$picked" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
+      TAG=${picked% *}; PRERELEASE=${picked#* }
+    fi
+    [ -n "$TAG" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
+    if [ "$PRERELEASE" = true ]; then
+      warn "仮の版（prerelease）を降ろす: $TAG。/releases/latest は prerelease を返さぬゆえ、一覧から採った"
+    fi
     info "降ろす版: $TAG"
 
     TMPD=$(mktemp -d) || die "作業場を作れなんだ"
