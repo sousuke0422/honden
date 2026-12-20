@@ -18,14 +18,19 @@ const REPO = join(import.meta.dir, '..');
 const TAG = 'v99.0.0-rc.1';
 const NOTICE = '仮の版（prerelease）を降ろす';
 
-let work: string;
+let work: string | undefined;
 let preload: string;
 
+/**
+ * 配り物の在る土地。macOS（darwin）の配り物はまだ無い（配り物の組を土地ごとにする段で足す）ゆえ、
+ * その土地ではこの試験を撃たぬ。
+ */
+const PLAT = platformOf({ platform: process.platform, arch: process.arch });
+
 beforeAll(() => {
+  if (!PLAT) return;
   work = mkdtempSync(join(tmpdir(), 'honden-update-notice-'));
-  const plat = platformOf({ platform: process.platform, arch: process.arch });
-  if (!plat) throw new Error('この土地では試験できぬ');
-  const plan = planFor(TAG, plat);
+  const plan = planFor(TAG, PLAT);
   const sums = plan.items.map((i) => `${new Bun.CryptoHasher('sha256').update(`中身 ${i.asset}`).digest('hex')}  ${i.asset}`).join('\n') + '\n';
   preload = join(work, 'fake-fetch.ts');
   writeFileSync(
@@ -50,10 +55,12 @@ globalThis.fetch = (async (input: any) => {
   );
 });
 
-afterAll(() => rmSync(work, { recursive: true, force: true }));
+afterAll(() => {
+  if (work) rmSync(work, { recursive: true, force: true });
+});
 
 function run(args: string[], env: Record<string, string> = {}) {
-  const root = mkdtempSync(join(work, 'root-'));
+  const root = mkdtempSync(join(work!, 'root-'));
   mkdirSync(join(root, 'bin'));
   const p = Bun.spawnSync(['bun', '--preload', preload, join(REPO, 'src/main.ts'), 'update', ...args], {
     cwd: REPO,
@@ -71,7 +78,7 @@ function run(args: string[], env: Record<string, string> = {}) {
 
 const firstDownload = (err: string) => err.indexOf(`FETCH ${planFor(TAG, platformOf({ platform: process.platform, arch: process.arch })!).sumsUrl}`);
 
-describe('honden update — 仮の版の知らせは、降ろす前に出る', () => {
+describe.skipIf(!PLAT)('honden update — 仮の版の知らせは、降ろす前に出る', () => {
   test('--yes: 知らせは数の紙を取りに行く前に標準エラーへ出て、最後の出力には残らぬ', () => {
     const r = run(['--yes', '--insecure-skip-signature']);
     expect(r.code).toBe(0);

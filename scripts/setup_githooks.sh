@@ -60,7 +60,7 @@ fi
 # 指す先は本の木の .githooks。無ければ、指しても hook は走らぬ（警め無しに外れる形）ゆえ止まる。
 if [[ ! -f "$HOOKS/prepare-commit-msg" || ! -f "$HOOKS/commit-msg" ]]; then
   {
-    echo "  本の木（$PRIMARY）に .githooks（prepare-commit-msg と commit-msg）が無い。"
+    echo "  本の木（${PRIMARY}）に .githooks（prepare-commit-msg と commit-msg）が無い。"
     echo "  本の木が、これらを含まぬ枝に居る（#34 を含まぬ枝など）かもしれぬ。"
     echo "  指す先が無いまま据えると、どの木でも hook が警め無しに外れる。何も書き換えておらぬ。"
     echo "  本の木で .githooks を持つ枝へ移ってから、もう一度走らせよ。"
@@ -133,9 +133,9 @@ if ! git config --worktree core.hooksPath "$HOOKS"; then
       outside config --file "$SHARED" extensions.worktreeConfig "$had_ext_value" 2>/dev/null || true
       now_value="$(outside config --file "$SHARED" --get extensions.worktreeConfig 2>/dev/null || true)"
       if [[ "$now_value" == "$had_ext_value" ]]; then
-        echo "  extensions.worktreeConfig は据え付けの前から在った（値: $had_ext_value）ゆえ、外さず、読み返して前の値のままと確かめた。"
+        echo "  extensions.worktreeConfig は据え付けの前から在った（値: ${had_ext_value}）ゆえ、外さず、読み返して前の値のままと確かめた。"
       else
-        echo "  extensions.worktreeConfig を前の値（$had_ext_value）へ戻せなんだ。今の値: ${now_value:-（無い）}。手で戻せ:"
+        echo "  extensions.worktreeConfig を前の値（${had_ext_value}）へ戻せなんだ。今の値: ${now_value:-（無い）}。手で戻せ:"
         echo "    git config --file '$SHARED' extensions.worktreeConfig '$had_ext_value'"
       fi
     fi
@@ -144,7 +144,7 @@ if ! git config --worktree core.hooksPath "$HOOKS"; then
   exit 1
 fi
 
-echo "  core.hooksPath → $HOOKS（この worktree だけ: $(git rev-parse --git-path config.worktree)）"
+echo "  core.hooksPath → ${HOOKS}（この worktree だけ: $(git rev-parse --git-path config.worktree)）"
 
 # 据えた後に、どの木でも指す先が実在するかを自ら検める。NG があれば非ゼロで終える。
 echo "  検め（scripts/check_githooks.sh）:"
@@ -166,7 +166,7 @@ case "$check_rc" in
     exit 1
     ;;
   *)
-    echo "  据えたが、検めが想定外の終わり方をした（exit $check_rc）。bash scripts/check_githooks.sh を打って確かめよ。" >&2
+    echo "  据えたが、検めが想定外の終わり方をした（exit ${check_rc}）。bash scripts/check_githooks.sh を打って確かめよ。" >&2
     exit 1
     ;;
 esac

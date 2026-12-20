@@ -100,9 +100,9 @@ show_plan() {
   if [ -z "$current_path" ]; then
     echo "  core.hooksPath: 未設定 → $HOOKS_DIR に据える"
   elif [ "$current_path" = "$HOOKS_DIR" ]; then
-    echo "  core.hooksPath: $current_path（そのまま）"
+    echo "  core.hooksPath: ${current_path}（そのまま）"
   else
-    echo "  core.hooksPath: $current_path（$HOOKS_DIR と違う。触らぬ——手で確かめられよ）"
+    echo "  core.hooksPath: ${current_path}（$HOOKS_DIR と違う。触らぬ——手で確かめられよ）"
   fi
   echo "  differs の物は \$file.bak.<刻> へ退避してから上書きする"
   echo "  not-exec の物は中身を変えず、実行権だけ直す"
@@ -129,7 +129,7 @@ deploy_one() {
       cp "$dst" "$bak"
       cp "$src" "$dst"
       apply_mode "$dst" "$mode"
-      echo "  $dst: 退避（$bak）して配り直した"
+      echo "  $dst: 退避（${bak}）して配り直した"
       ;;
   esac
 }
@@ -177,7 +177,7 @@ restore_one() {
   if [ -n "$latest_bak" ]; then
     cp "$latest_bak" "$dst"
     rm -f "$latest_bak"
-    echo "  $dst: 退避（$latest_bak）から戻した"
+    echo "  $dst: 退避（${latest_bak}）から戻した"
   elif [ -e "$dst" ] && cmp -s "$src" "$dst"; then
     rm -f "$dst"
     echo "  $dst: 退避が無く当方の配り物ゆえ消した"
@@ -196,7 +196,7 @@ uninstall() {
   for d in "$DST_HOOK" "$DST_LIB"; do
     next_bak=$(latest_backup "$d")
     if [ -n "$next_bak" ]; then
-      echo "  $d: 退避がまだ残っておる（次は $next_bak）。元へ着くまで --uninstall を繰り返し打て"
+      echo "  $d: 退避がまだ残っておる（次は ${next_bak}）。元へ着くまで --uninstall を繰り返し打て"
     fi
   done
   echo "  core.hooksPath は触らぬ（据えたのが当方か判じられぬ）。外すなら:"
