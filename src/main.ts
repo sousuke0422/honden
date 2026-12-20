@@ -1091,6 +1091,7 @@ async function runNudgeInner(
 
   const paneMap = paneReader();
   let snapshot = nudgeSnapshot(db);
+  // 様態は plan 自身に正本から読ませ、pane 列挙中の切替をここへ反映する。
   let plans = plan(db, now, { wakeShogun, panes: paneMap, snapshot });
   // 段 3 の的が手すきかを見る。busy の相手に文脈消しを撃っても拒まれる
   // （codex 実測）ゆえ、塞がっておる者は素の合図へ降ろして延期する。
@@ -1111,7 +1112,7 @@ async function runNudgeInner(
   }
   if (busy.size > 0) {
     // capture 中にも ack や保留解除は起こりうる。旧い未読数・状態で撃たぬよう、
-    // 再 plan の直前だけは正本を読み直す。
+    // 再 plan の直前だけは正本を読み直す。様態も plan が改めて読む。
     snapshot = nudgeSnapshot(db);
     plans = plan(db, now, { wakeShogun, busy, busyReason, panes: paneMap, snapshot });
   }
