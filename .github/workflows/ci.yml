@@ -77,9 +77,10 @@ jobs:
 
       # macOS の /bin/bash は 3.2 で止まっておる。書も bats も bash 4 以上を前提にするゆえ、
       # Homebrew の bash を入れて道の先に置く（`#!/usr/bin/env bash` がそれを掴む）。
+      # bun test の中の `bats -j` は GNU parallel を要る（Linux の runner には在る）。
       - name: 道具を入れる（bats に tmux が要る。bash は Homebrew の物を道の先に）
         run: |
-          brew install tmux bats-core bash
+          brew install tmux bats-core bash parallel
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
       - name: 道の先の bash が 4 以上か
