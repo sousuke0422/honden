@@ -15,6 +15,9 @@ import { SETTINGS_PATH_KEY } from '../src/config';
 import { fsArgs, isolatedCodexHomeProblem, realOrNearest, codexHomeSwappable } from '../src/isolate';
 import { runIsolateWrap, runGuardSelftest } from '../src/main';
 
+/** 囲い（bwrap・pasta）は Linux にしか無い。macOS では包む前に拒むゆえ、包む振る舞いの試験は Linux でだけ撃つ。 */
+const NO_BWRAP = process.platform === 'darwin';
+
 // 家の道は runIsolateWrap・runGuardSelftest・fsArgs の口へ明示で渡す。走る中で
 // process.env.HOME を差し替えても Bun の os.homedir() は従わぬ（起動の時の値のまま）ゆえ、
 // 差し替えでは本物の家を守れぬ。口を使わぬ版（直す前の版）を撃つ時は、bun を起こす時に
@@ -101,7 +104,7 @@ describe('隔離の下で許せぬ CODEX_HOME（isolatedCodexHomeProblem）', ()
   });
 });
 
-describe('honden isolate wrap --agent（settings から実効の CODEX_HOME を引く）', () => {
+describe.skipIf(NO_BWRAP)('honden isolate wrap --agent（settings から実効の CODEX_HOME を引く）', () => {
   test('(1) カスタム CODEX_HOME と fs.default: deny の併用で、その道が --bind・packages が --ro-bind', () => {
     const h = mk(join(HOME, '.codex-ashigaru3'));
     mk(join(HOME, '.codex'));
@@ -158,7 +161,7 @@ describe('honden isolate wrap --agent（settings から実効の CODEX_HOME を�
   });
 });
 
-describe('道具が無ければ止まる（本番の関所。口で注ぎ替えても関所そのものは残る）', () => {
+describe.skipIf(NO_BWRAP)('道具が無ければ止まる（本番の関所。口で注ぎ替えても関所そのものは残る）', () => {
   test('bwrap が道に無ければ、包んだ命を返さず非ゼロで止まる（裸で起こさぬ）', () => {
     mkdirSync(join(HOME, '.codex/packages'), { recursive: true });
     const db = store(settingsOf(agentWith('ashigaru1', 'codex')));
@@ -193,7 +196,7 @@ describe('道具が無ければ止まる（本番の関所。口で注ぎ替え�
   });
 });
 
-describe('(5) selftest が見る道と、檻の中で codex が書く道は同じ', () => {
+describe.skipIf(NO_BWRAP)('(5) selftest が見る道と、檻の中で codex が書く道は同じ', () => {
   test('同じ settings から、selftest の CODEX_HOME= と wrap の --bind が同じ道を指す', () => {
     const h = mk(join(HOME, '.codex-ashigaru5'));
     const root = mkdtempSync(join(BASE, 'root-'));
@@ -213,7 +216,7 @@ describe('(5) selftest が見る道と、檻の中で codex が書く道は同�
   });
 });
 
-describe('(A) 包んだ命の引数は、どんな字面でもホストの shell に解かれず元のまま bwrap に渡る', () => {
+describe.skipIf(NO_BWRAP)('(A) 包んだ命の引数は、どんな字面でもホストの shell に解かれず元のまま bwrap に渡る', () => {
   // 実在の dir を、置換・backtick・; ・単引用・空白・$ を含む名で使い捨ての家の下に作る。
   // 包んだ命を bash に解かせ、argv を書き出すだけの贋の bwrap で受ける。印の file は
   // 使い捨ての dir（cwd）の中にだけ出来うる形にしてある（; の後ろは在らぬ命の名）。
@@ -269,7 +272,7 @@ describe('(A) 包んだ命の引数は、どんな字面でもホストの shell
   });
 });
 
-describe('symlink の別名を介しても、守る物に掛かる CODEX_HOME は止まる（実体で判じる）', () => {
+describe.skipIf(NO_BWRAP)('symlink の別名を介しても、守る物に掛かる CODEX_HOME は止まる（実体で判じる）', () => {
   // symlink も、その向け先も、すべて使い捨ての家（/var/tmp の下）と使い捨ての /tmp の dir の
   // 中だけに作る。本物の ~/.honden・~/.codex・正本・repo を指す symlink は作らぬ。
   // 門の repo は runIsolateWrap では本物の REPO_ROOT ゆえ、偽の repo を渡せる判じの関数で撃つ。
@@ -375,7 +378,7 @@ describe('symlink の別名を介しても、守る物に掛かる CODEX_HOME �
   });
 });
 
-describe('判じてから檻が起こるまでの差し替え（TOCTOU）——どの檻からも書ける道の内の CODEX_HOME は止まる', () => {
+describe.skipIf(NO_BWRAP)('判じてから檻が起こるまでの差し替え（TOCTOU）——どの檻からも書ける道の内の CODEX_HOME は止まる', () => {
   // 差し替えを打てるのは、檻の中の足軽が rw で持つ道だけと定める（足軽と本陣は同じ uid ゆえ、
   // 檻の外の手は数えぬ）。陣の全ての足軽の檻の rw の道（fs.write・各 CLI の書き道・各々の
   // CODEX_HOME）と、CODEX_HOME の実体が重なれば止める。使い捨ての家の中だけで撃つ。
@@ -478,7 +481,7 @@ describe('判じてから檻が起こるまでの差し替え（TOCTOU）——�
   });
 });
 
-describe('正本 DB を相対の道で指しても、その dir を CODEX_HOME にすれば止まる（守る側の道は絶対で比べる）', () => {
+describe.skipIf(NO_BWRAP)('正本 DB を相対の道で指しても、その dir を CODEX_HOME にすれば止まる（守る側の道は絶対で比べる）', () => {
   // 正本は使い捨ての作業 dir の下（repo の外・~/.honden の外）に作る。相対の道の試験は、
   // その作業 dir を cwd にして撃ち、終われば cwd と HONDEN_DB を元へ戻す。本物の正本は指さぬ。
   const ISO_FS = 'isolation:\n  level: bwrap\n  net:\n    default: deny\n  fs:\n    default: deny\n    write: []\n';

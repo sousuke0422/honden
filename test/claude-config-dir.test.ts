@@ -14,6 +14,9 @@ import { setSetting } from '../src/settings';
 import { AGENT_ENV_ALLOWED, SETTINGS_PATH_KEY } from '../src/config';
 import { runConfigEnv, runGuardSelftest, runIsolateWrap } from '../src/main';
 
+/** 囲い（bwrap・pasta）は Linux にしか無い。macOS では包む前に拒むゆえ、包む振る舞いの試験は Linux でだけ撃つ。 */
+const NO_BWRAP = process.platform === 'darwin';
+
 const BASE = mkdtempSync(join(tmpdir(), 'honden-claude-config-dir-'));
 const HOME = join(BASE, 'home');
 mkdirSync(HOME, { recursive: true });
@@ -212,7 +215,7 @@ describe('guard selftest — claude の門を足軽ごとの CLAUDE_CONFIG_DIR �
   });
 });
 
-describe('隔離の下の CLAUDE_CONFIG_DIR', () => {
+describe.skipIf(NO_BWRAP)('隔離の下の CLAUDE_CONFIG_DIR', () => {
   const iso = (fs: boolean) => `isolation:\n  level: bwrap\n  net:\n    default: deny\n${fs ? '  fs:\n    default: deny\n    write: []\n' : ''}`;
   const which = () => '/usr/bin/true';
 

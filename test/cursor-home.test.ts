@@ -17,6 +17,9 @@ import { setSetting } from '../src/settings';
 import { AGENT_ENV_ALLOWED, SETTINGS_PATH_KEY } from '../src/config';
 import { runConfigEnv, runGuardSelftest, runIsolateWrap } from '../src/main';
 
+/** 囲い（bwrap・pasta）は Linux にしか無い。macOS では包む前に拒むゆえ、包む振る舞いの試験は Linux でだけ撃つ。 */
+const NO_BWRAP = process.platform === 'darwin';
+
 const BASE = mkdtempSync(join(tmpdir(), 'honden-cursor-home-'));
 const HOME = join(BASE, 'home');
 mkdirSync(HOME, { recursive: true });
@@ -42,7 +45,8 @@ describe('HOME を cursor の足軽の env の欄で許す', () => {
     const r = runConfigEnv(db, 'ashigaru7');
     expect(r).toEqual({ code: 0, out: `HOME='${dir}' HONDEN_DB='${db}'` });
     expect(AGENT_ENV_ALLOWED).toContain('HOME');
-    const p = Bun.spawnSync(['bash', '-c', `${r.out} printenv HOME HONDEN_DB`], { env: {} });
+    // BSD の printenv は名を一つしか受けぬゆえ、名ごとに引く
+    const p = Bun.spawnSync(['bash', '-c', `${r.out} sh -c 'printenv HOME; printenv HONDEN_DB'`], { env: {} });
     expect(p.stdout.toString()).toBe(`${dir}\n${db}\n`);
   });
 
@@ -286,7 +290,7 @@ describe('guard selftest — cursor の門を足軽ごとの HOME で見る', ()
   });
 });
 
-describe('隔離の下の HOME', () => {
+describe.skipIf(NO_BWRAP)('隔離の下の HOME', () => {
   const iso = (fs: boolean) => `isolation:\n  level: bwrap\n  net:\n    default: deny\n${fs ? '  fs:\n    default: deny\n    write: []\n' : ''}`;
   const which = () => '/usr/bin/true';
 
