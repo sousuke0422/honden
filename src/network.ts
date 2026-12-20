@@ -176,7 +176,8 @@ export function networkHandler(db: Database, opts: NetworkOptions = {}): (req: R
             const id = `external:${e.id}`;
             const inReplyTo = e.inReplyTo === undefined ? undefined : replyTarget(db, { kind: 'network', id: peer!.name, local }, e.inReplyTo);
             // Caller-selected event types never reach the internal command/event namespace.
-            deliver(db, { id, agent: e.recipient, at: e.at, sender: e.sender, type: 'external_notice',
+            // created_at must be a UTC ISO string for julianday(); the envelope itself (and its retry identity) stays as sent.
+            deliver(db, { id, agent: e.recipient, at: new Date(e.at).toISOString(), sender: e.sender, type: 'external_notice',
               body: `[external:${peer!.name} type:${e.type} id:${e.id}]\n${e.body}`, inReplyTo });
             remember(db, peer!, e, id);
           }

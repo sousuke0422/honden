@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openStore } from '../src/store';
 import { syncRoster } from '../src/roster';
-import { issuePeer, instanceId } from '../src/external';
+import { issuePeer, instanceId, changeKey } from '../src/external';
 import { ack, deliver, readOwnUnread } from '../src/inbox';
 import { inboxWrite } from '../src/cli';
 import { networkHandler } from '../src/network';
-import { PREVIEW_CHARS, THREAD_DEPTH, THREAD_NODES } from '../src/mail';
+import { PREVIEW_CHARS, THREAD_DEPTH, THREAD_NODES, mailList, mailMessage, mailThread, sentMail } from '../src/mail';
 let db: Database, dir: string, path: string, key: string, local: string, now: number, handler: ReturnType<typeof networkHandler>;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'honden-mail-')); path = join(dir, 'db'); db = openStore({ path });
@@ -181,4 +181,66 @@ test('mail reads need inbox.read, replies need inbox.write, and discovery advert
   expect((await (await request('/v1',undefined,writer)).json()).features).toEqual(['inbox.inReplyTo']);
   const reader=issuePeer(db,'shogun',{name:'reader',kind:'agent',direction:'pull',capabilities:['inbox.read'],destinations:[]});
   expect((await request('/v1/inbox/write',{...envelope('x'),id:'reader/x',origin:'reader',sender:'reader',inReplyTo:wire('one')},reader)).status).toBe(403);
+});
+
+// ── 刻の読み: 受け取った at と、since の形が何であれ、時の並びと絞りは狂わぬ ──
+const shifted = (ms: number, offset: string) => {
+  const sign = offset[0] === '-' ? -1 : 1, h = Number(offset.slice(1, 3)), m = Number(offset.slice(4, 6));
+  return new Date(ms + sign * (h * 60 + m) * 60000).toISOString().slice(0, 19) + '.' + String(ms % 1000).padStart(3, '0') + offset;
+};
+async function postAt(id: string, at: string, recipient = 'karo') {
+  const e = { ...envelope(id, recipient), at };
+  expect((await request('/v1/inbox/write', e)).status).toBe(200);
+  return e;
+}
+
+test('an envelope time in +0900 or RFC 2822 form is stored as a UTC instant, so it sorts and filters with the rest', async () => {
+  const first = await post('first', 'karo', undefined, -3000);
+  const offsetForm = await postAt('offset', shifted(now + 1000, '+09:00').replace('+09:00', '+0900'));
+  const rfc = await postAt('rfc', new Date(now + 3000).toUTCString());
+  for (const id of ['offset', 'rfc']) {
+    const stored = (db.query('SELECT created_at FROM inbox WHERE id = ?').get('external:visitor/' + id) as any).created_at;
+    expect(stored).toBe(new Date(Date.parse(stored)).toISOString());
+  }
+  const want = [wire('external:visitor/rfc'), wire('external:visitor/offset'), first];
+  expect((await (await request('/v1/inbox/sent')).json()).messages.map((m: any) => m.id)).toEqual(want);
+  expect((await (await request('/v1/inbox/messages')).json()).messages.map((m: any) => m.id)).toEqual(want);
+  // The original envelope text is kept for display and for the retry identity.
+  const sent = (await (await request('/v1/inbox/sent')).json()).messages;
+  expect(sent[1].at).toBe(offsetForm.at); expect(sent[0].at).toBe(rfc.at);
+  const since = new Date(now - 1500).toISOString();
+  expect((await (await request('/v1/inbox/sent?since=' + encodeURIComponent(since))).json()).messages.map((m: any) => m.id)).toEqual(want.slice(0, 2));
+  expect((await (await request('/v1/inbox/write', offsetForm)).json()).duplicate).toBe(true);
+  expect((await request('/v1/inbox/write', { ...offsetForm, at: rfc.at })).status).toBe(409);
+});
+
+test('since is read as an instant for every offset, including +15:00 and beyond, and never silently empties the page', async () => {
+  await post('early', 'karo', undefined, -4000); const late = await post('late', 'karo', undefined, 4000);
+  const cut = now;
+  for (const offset of ['+15:00', '+23:59', '-12:00', '+05:30', '+00:00']) {
+    const since = shifted(cut, offset);
+    const res = await request('/v1/inbox/sent?since=' + encodeURIComponent(since));
+    expect(res.status).toBe(200);
+    expect((await res.json()).messages.map((m: any) => m.id)).toEqual([late]);
+  }
+  expect((await request('/v1/inbox/sent?since=' + encodeURIComponent('2026-12-20T19:00:00+25:00'))).status).toBe(400);
+});
+
+test('mail reads consult current policy: a peer without inbox.read, or with a revoked key, is refused by each read function', async () => {
+  const one = native('one'); await post('own');
+  const actor = { kind: 'network' as const, id: 'visitor', local };
+  const reads: [string, () => unknown][] = [
+    ['mailMessage', () => mailMessage(db, actor, one)],
+    ['sentMail', () => sentMail(db, actor, new URLSearchParams())],
+    ['mailList', () => mailList(db, actor, new URLSearchParams())],
+    ['mailThread', () => mailThread(db, actor, one, new URLSearchParams())],
+  ];
+  // Reads still work while the policy allows them.
+  expect(() => sentMail(db, actor, new URLSearchParams())).not.toThrow();
+  db.prepare("UPDATE external_peer SET capabilities = '[\"inbox.write\"]' WHERE name = 'visitor'").run();
+  for (const [name, call] of reads) expect(call, name).toThrow(/inbox\.read/);
+  db.prepare("UPDATE external_peer SET capabilities = '[\"inbox.read\",\"inbox.write\"]' WHERE name = 'visitor'").run();
+  expect(() => sentMail(db, actor, new URLSearchParams())).not.toThrow();
+  changeKey(db, 'shogun', 'visitor', true);
+  for (const [name, call] of reads) expect(call, name).toThrow(/inbox\.read/);
 });

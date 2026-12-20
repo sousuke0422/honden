@@ -1,11 +1,16 @@
 /** Mail views use authenticated provenance, never a claimed sender name, for ownership. */
 import type { Database } from 'bun:sqlite';
-import { NetworkError } from './external';
+import { NetworkError, requireExternalCapability } from './external';
+import { parseSince } from './timestamp';
 
 export const PREVIEW_CHARS = 200;
 export const THREAD_DEPTH = 64;
 export const THREAD_NODES = 1000;
 export type MailActor = { kind: 'network' | 'native'; id: string; local: string };
+/** The mail views are only served to authenticated network peers. */
+export type NetworkActor = MailActor & { kind: 'network' };
+/** Core operations consult current policy rather than trusting the transport's earlier check. */
+const readable = (db: Database, a: NetworkActor) => requireExternalCapability(db, a.id, 'inbox.read');
 type Row = { id: string; agent: string; sender: string; msg_type: string; body: string; created_at: string;
   read: number; read_at: string | null; in_reply_to: string | null; written_by: string | null;
   seq: number; peer: string | null; payload: string | null };
@@ -31,16 +36,17 @@ function envelope(row: Row) {
   if (row.payload) return JSON.parse(row.payload) as { origin: string; sender: string; recipient: string; type: string; body: string; at: string };
   return { origin: null, sender: row.sender, recipient: row.agent, type: row.msg_type, body: row.body, at: row.created_at };
 }
-function listItem(db: Database, a: MailActor, row: Row) {
+function listItem(db: Database, a: NetworkActor, row: Row) {
   const e = envelope(row);
   const parent = row.in_reply_to && visible(db, a, row.in_reply_to);
-  return { id: wire(a, row.id), direction: a.kind === 'network' ? (row.peer === a.id ? 'sent' : 'received') : (row.agent === a.id ? 'received' : 'sent'),
+  return { id: wire(a, row.id), direction: row.peer === a.id ? 'sent' : 'received',
     sender: e.sender, recipient: e.recipient, type: e.type, at: e.at,
     preview: [...(e.body.split(/\r\n|[\r\n\u2028\u2029]/u)[0] ?? '')].slice(0, PREVIEW_CHARS).join(''),
     read: row.read === 1, readAt: row.read_at,
     inReplyTo: parent ? wire(a, parent.id) : null };
 }
-export function mailMessage(db: Database, a: MailActor, ref: string) {
+export function mailMessage(db: Database, a: NetworkActor, ref: string) {
+  readable(db, a);
   const row = visible(db, a, internalId(db, a, ref));
   if (!row) throw new NetworkError(404, 'message unavailable');
   const e = envelope(row);
@@ -53,26 +59,29 @@ function page(params: URLSearchParams) {
     throw new NetworkError(400, 'limit must be an integer from 1 to 100');
   return limit;
 }
-export function sentMail(db: Database, a: MailActor, params: URLSearchParams) {
-  const limit = page(params), since = params.get('since'), withPeer = params.get('with');
+export function sentMail(db: Database, a: NetworkActor, params: URLSearchParams) {
+  readable(db, a);
+  const limit = page(params), rawSince = params.get('since'), withPeer = params.get('with');
+  const since = rawSince === null ? null : parseSince(rawSince);
   if (params.getAll('since').length > 1 || params.getAll('with').length > 1 ||
       (withPeer !== null && !/^[a-z][a-z0-9_-]{0,62}$/.test(withPeer)) ||
-      (since !== null && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(since) || !Number.isFinite(Date.parse(since)))))
+      (rawSince !== null && since === null))
     throw new NetworkError(400, 'invalid sent parameters');
   const rows = db.query(`${select} WHERE e.peer = ?
     AND (? IS NULL OR i.agent = ?) AND (? IS NULL OR julianday(i.created_at) > julianday(?))
     ORDER BY julianday(i.created_at) DESC, i.rowid DESC LIMIT ?`).all(a.id, withPeer, withPeer, since, since, limit) as Row[];
   return { messages: rows.map(row => listItem(db, a, row)) };
 }
-export function mailList(db: Database, a: MailActor, params: URLSearchParams) {
+export function mailList(db: Database, a: NetworkActor, params: URLSearchParams) {
+  readable(db, a);
   const limit = page(params), withPeer = params.get('with');
   if (params.getAll('with').length > 1 || (withPeer !== null && !/^[a-z][a-z0-9_-]{0,62}$/.test(withPeer))) throw new NetworkError(400, 'invalid with');
-  const outgoing = a.kind === 'network' ? 'e.peer = ?' : 'i.written_by = ?';
-  const rows = db.query(`${select} WHERE ${visibility(a)} AND (? IS NULL OR (CASE WHEN ${outgoing} THEN i.agent ELSE i.sender END) = ?)
+  const rows = db.query(`${select} WHERE ${visibility(a)} AND (? IS NULL OR (CASE WHEN e.peer = ? THEN i.agent ELSE i.sender END) = ?)
     ORDER BY julianday(i.created_at) DESC, i.rowid DESC LIMIT ?`).all(a.id, a.id, withPeer, a.id, withPeer, limit) as Row[];
   return { messages: rows.map(row => listItem(db, a, row)) };
 }
-export function mailThread(db: Database, a: MailActor, ref: string, params: URLSearchParams) {
+export function mailThread(db: Database, a: NetworkActor, ref: string, params: URLSearchParams) {
+  readable(db, a);
   const limit = page(params);
   const start = visible(db, a, internalId(db, a, ref));
   if (!start) throw new NetworkError(404, 'message unavailable');
