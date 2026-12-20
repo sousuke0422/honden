@@ -5,7 +5,10 @@
  * 未実装の段、支えられぬ規則、包めぬ命。いずれも拒んで止まる。
  */
 import { describe, expect, test } from 'bun:test';
-import { parseIsolation, wrapLaunch, requiredTools, dnsWarning, fsArgs, LEVELS, IMPLEMENTED } from '../src/isolate';
+import { parseIsolation as parseOn, wrapLaunch, requiredTools, dnsWarning, fsArgs, LEVELS, IMPLEMENTED } from '../src/isolate';
+
+/** 囲いの振る舞いは Linux の物ゆえ、土地を Linux に留めて解く（macOS の拒みは下で別に見る）。 */
+const parseIsolation = (doc: unknown) => parseOn(doc, 'linux');
 
 const y = (s: string) => Bun.YAML.parse(s);
 
@@ -221,5 +224,36 @@ describe('file の縛り（v3・cmd_2 の実測に基づく）', () => {
     const v1 = wrapLaunch({ level: 'bwrap', outbound: true, tcpPorts: [] }, 'claude');
     if (!v1.ok) throw new Error(v1.message);
     expect(v1.cmd).toContain('--dev-bind / /');
+  });
+});
+
+describe('macOS では囲いと檻を拒む', () => {
+  const bwrap = y('isolation:\n  level: bwrap\n  net:\n    default: deny\n    allow:\n      - outbound\n');
+  const ports = y('isolation:\n  level: bwrap\n  net:\n    default: deny\n    allow: [tcp/443]\n');
+
+  test('bwrap の段は「隔離なし」に落とさず拒み、外す道を示す', () => {
+    const r = parseOn(bwrap, 'darwin');
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.message).toContain('isolation.level: bwrap は macOS では使えぬ（名前空間と pasta が無い）');
+    expect(r.message).toContain('isolation を外すか none にされよ');
+    expect(r.message).not.toContain('Landlock');
+  });
+
+  test('口の許し（tcp/<口>）を書けば、檻が無いことも添える', () => {
+    const r = parseOn(ports, 'darwin');
+    expect(r.ok).toBe(false);
+    if (r.ok) return;
+    expect(r.message).toContain('口の許し（tcp/<口>）は Linux の Landlock に頼る');
+  });
+
+  test('none と、書かぬ時は macOS でも今のまま通る', () => {
+    expect(parseOn(y('isolation:\n  level: none\n'), 'darwin')).toEqual({ ok: true, cfg: { level: 'none', outbound: false, tcpPorts: [] } });
+    expect(parseOn(y('cli: {default: claude}'), 'darwin').ok).toBe(true);
+  });
+
+  test('Linux では同じ設定を受ける（拒みは macOS に限る）', () => {
+    expect(parseOn(bwrap, 'linux').ok).toBe(true);
+    expect(parseOn(ports, 'linux').ok).toBe(true);
   });
 });

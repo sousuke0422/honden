@@ -78,7 +78,7 @@ export type ParseResult = { ok: true; cfg: IsolationCfg } | { ok: false; message
  *       - outbound        # 外へは通す（pasta が与える粒度そのまま）
  * ```
  */
-export function parseIsolation(doc: unknown): ParseResult {
+export function parseIsolation(doc: unknown, platform: string = process.platform): ParseResult {
   const none: IsolationCfg = { level: 'none', outbound: false, tcpPorts: [] };
   if (typeof doc !== 'object' || doc === null) return { ok: true, cfg: none };
   const iso = (doc as Record<string, unknown>)['isolation'];
@@ -159,6 +159,17 @@ export function parseIsolation(doc: unknown): ParseResult {
       if (k !== 'default' && k !== 'write') return { ok: false, message: `isolation.fs に知らぬ鍵がある: ${k}（受けるのは default / write）。` };
     }
     fs = { write };
+  }
+  if (platform === 'darwin') {
+    // 囲い（名前空間・pasta）も檻（Landlock）も macOS には無い。「隔離なし」に落とさぬ——
+    // 設定した者は隔離したつもりでいる
+    const lines = [
+      'isolation.level: bwrap は macOS では使えぬ（名前空間と pasta が無い）。isolation を外すか none にされよ。',
+    ];
+    if (tcpPorts.length > 0) {
+      lines.push('  口の許し（tcp/<口>）は Linux の Landlock に頼る。macOS には同じ縛りが無いゆえ受けぬ。');
+    }
+    return { ok: false, message: lines.join('\n') };
   }
   return { ok: true, cfg: { level: 'bwrap', outbound, tcpPorts, ...(fs ? { fs } : {}) } };
 }

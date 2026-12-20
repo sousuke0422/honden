@@ -67,35 +67,50 @@ export function anchorFrom(p: AncestryProbe): Anchor | null {
 }
 
 /**
- * /proc/<pid>/stat から親を読む。
- * comm は括弧で囲まれ**空白も括弧も含みうる**ゆえ、右括弧から数える
- * （素朴に split すると `(bash foo)` のような名で桁がずれる）。
+ * `ps -axo pid=,ppid=` の出力を親の表（pid → ppid）にする。
+ *
+ * 系譜は `/proc/<pid>/stat` から一段ずつ読んでおったが、`/proc` は Linux にしか無い。
+ * `ps` のこの旗は Linux（procps）でも macOS（BSD の ps）でも同じに通るゆえ、両方とも
+ * この道に揃える。`=` で見出しを消し、欄は pid と ppid の二つだけにする（comm を
+ * 載せぬゆえ、名の中の空白や括弧で桁がずれる筋も無い）。
  */
-export function parentOf(pid: number, read: (path: string) => string): number | null {
-  let text: string;
-  try {
-    text = read(`/proc/${pid}/stat`);
-  } catch {
-    return null;
+export function parseParents(text: string): Map<number, number> {
+  const parents = new Map<number, number>();
+  for (const line of text.split('\n')) {
+    const [a, b] = line.trim().split(/\s+/);
+    const pid = Number(a);
+    const ppid = Number(b);
+    if (Number.isInteger(pid) && pid > 0 && Number.isInteger(ppid) && ppid >= 0) parents.set(pid, ppid);
   }
-  const close = text.lastIndexOf(')');
-  if (close < 0) return null;
-  const rest = text.slice(close + 2).trim().split(/\s+/);
-  const ppid = Number(rest[1]);
-  return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
+  return parents;
 }
 
-/** 系譜を辿る。輪や深すぎる木で止まらぬよう上限を置く。 */
-export function chainFrom(pid: number, read: (path: string) => string, max = 24): number[] {
+/**
+ * 系譜を辿る。輪や深すぎる木で止まらぬよう上限を置く。
+ *
+ * `parentOf` は親を引く。表（`parseParents`）は撃った一時の写しゆえ、写した後に
+ * 祖先が終わっても、表は古い親を指したまま辿る。名乗りはその pid を pane の初発の
+ * pid と照らすだけで、照らす相手（pane_pid）は pane が生きる間は変わらぬ。
+ * 古い祖先の pid が、写しと照らしの間に**別の pane の初発の pid として使い回される**
+ * 時だけ誤るが、それは `/proc` を一段ずつ読んでおった時も同じ類の窓である。
+ */
+export function chainFrom(pid: number, parentOf: (pid: number) => number | null, max = 24): number[] {
   const out: number[] = [];
   const seen = new Set<number>();
   let cur: number | null = pid;
   while (cur !== null && cur > 1 && out.length < max && !seen.has(cur)) {
     out.push(cur);
     seen.add(cur);
-    cur = parentOf(cur, read);
+    cur = parentOf(cur);
   }
   return out;
+}
+
+/** 実物の親の表。`ps` が撃てねば空（＝錨無し）。 */
+function psParents(): Map<number, number> {
+  const p = Bun.spawnSync(['ps', '-axo', 'pid=,ppid=']);
+  if (!p.success) return new Map();
+  return parseParents(new TextDecoder().decode(p.stdout));
 }
 
 /** `tmux list-panes -a` の出力を読む。形は `<pid> <pane> <agent_id>`。 */
@@ -116,8 +131,8 @@ export function parsePanes(text: string): PaneRow[] {
 export function realProbe(): AncestryProbe {
   return {
     chain: () => {
-      const { readFileSync } = require('node:fs') as typeof import('node:fs');
-      return chainFrom(process.pid, (p) => readFileSync(p, 'utf-8'));
+      const parents = psParents();
+      return chainFrom(process.pid, (p) => parents.get(p) ?? null);
     },
     panes: () => {
       // **印（@honden）の付いた陣だけを見る。** `-a` は他人の陣まで拾い、

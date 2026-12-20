@@ -5,34 +5,52 @@
  * ゆえに resolve() へ錨と食い違う TMUX_PANE を渡し、**錨が勝つ**を見る。
  */
 import { describe, expect, test } from 'bun:test';
-import { anchorFrom, parentOf, chainFrom, parsePanes } from '../src/anchor';
+import { anchorFrom, parseParents, chainFrom, parsePanes, realProbe } from '../src/anchor';
 import { resolve } from '../src/identity';
 
-/** /proc/<pid>/stat の贋物。comm に空白と括弧を入れて桁ずれを誘う。 */
-const fakeProc = (tree: Record<number, number>) => (path: string) => {
-  const m = /^\/proc\/(\d+)\/stat$/.exec(path);
-  if (!m) throw new Error('無い');
-  const pid = Number(m[1]);
-  if (!(pid in tree)) throw new Error('無い');
-  return `${pid} (tmux: server (x)) S ${tree[pid]} 999 999 34816 999 ...`;
-};
+/** 親の表から引く贋物。 */
+const fakeParents = (tree: Record<number, number>) => (pid: number) => tree[pid] ?? null;
 
-describe('parentOf / chainFrom', () => {
-  test('comm に空白と括弧があっても親を読み違えぬ', () => {
-    expect(parentOf(10, fakeProc({ 10: 7 }))).toBe(7);
+describe('parseParents / chainFrom', () => {
+  test('ps の pid と ppid の二欄を読み、前後の空白と空行を飛ばす', () => {
+    const t = parseParents('    1     0\n  712     1\n\n 9001   712\n');
+    expect([...t.entries()]).toEqual([[1, 0], [712, 1], [9001, 712]]);
+  });
+
+  test('数でない行は捨てる（見出しが紛れても桁を読み違えぬ）', () => {
+    expect([...parseParents('PID PPID\n10 7\nx y\n').entries()]).toEqual([[10, 7]]);
   });
 
   test('系譜を辿り、init まで来れば止まる', () => {
     // 10 → 7 → 3 → 1
-    expect(chainFrom(10, fakeProc({ 10: 7, 7: 3, 3: 1 }))).toEqual([10, 7, 3]);
+    expect(chainFrom(10, fakeParents({ 10: 7, 7: 3, 3: 1 }))).toEqual([10, 7, 3]);
   });
 
   test('輪になっても止まる（自分を親に持つ贋物）', () => {
-    expect(chainFrom(5, fakeProc({ 5: 5 }))).toEqual([5]);
+    expect(chainFrom(5, fakeParents({ 5: 5 }))).toEqual([5]);
   });
 
-  test('読めぬ pid でそこまでで返る', () => {
-    expect(chainFrom(10, fakeProc({ 10: 7 }))).toEqual([10, 7]);
+  test('表に無い pid でそこまでで返る（写した後に祖先が終わった形）', () => {
+    expect(chainFrom(10, fakeParents({ 10: 7 }))).toEqual([10, 7]);
+  });
+
+  test('写した後に祖先が終わっても、古い親の pid を pane の初発と照らすだけで誤らぬ', () => {
+    // 写しでは 10 → 7 → 3。照らす時には 7 はもう居らぬが、pane の初発は 3 のまま
+    const chain = chainFrom(10, fakeParents({ 10: 7, 7: 3, 3: 1 }));
+    const anchor = anchorFrom({
+      chain: () => chain,
+      panes: () => [
+        { pid: 3, pane: '%1', agentId: 'ashigaru1' },
+        { pid: 50, pane: '%2', agentId: 'karo' },
+      ],
+    });
+    expect(anchor).toEqual({ pane: '%1', agentId: 'ashigaru1' });
+  });
+
+  test('実物の ps で、己と親が系譜に入る（Linux と macOS で同じ旗）', () => {
+    const chain = realProbe().chain();
+    expect(chain[0]).toBe(process.pid);
+    expect(chain).toContain(process.ppid);
   });
 });
 

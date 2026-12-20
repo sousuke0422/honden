@@ -7,7 +7,7 @@
  *   2. 桁が崩れぬこと——揃わぬ表は読む気を削ぎ、読まれぬ表は無いのと同じ
  */
 import { describe, expect, test } from 'bun:test';
-import { collect, render, corePaths } from '../src/status';
+import { collect, render, corePaths, lockIsFree, disabledOnPlatform } from '../src/status';
 import { openStore, tx } from '../src/store';
 import { syncRoster } from '../src/roster';
 import { deliver } from '../src/inbox';
@@ -141,5 +141,53 @@ describe('corePaths', () => {
     const p = corePaths('/tmp/t/h.db');
     expect(p.signal).toBe('/tmp/t/h.db.signal');
     expect(p.lock).toBe('/tmp/t/watch.lock'); // 名でなく場所で決まる
+  });
+});
+
+describe('芯の錠を外の flock(1) に頼らず試す', () => {
+  const tmp = () => {
+    const { mkdtempSync } = require('node:fs') as typeof import('node:fs');
+    const { tmpdir } = require('node:os') as typeof import('node:os');
+    return mkdtempSync(`${tmpdir()}/honden-lock-`);
+  };
+
+  test('誰も握らぬ錠は空いておる。錠の file が無ければ作って取る', () => {
+    const lock = `${tmp()}/watch.lock`;
+    expect(lockIsFree(lock)).toBe(true);
+    expect(lockIsFree(lock)).toBe(true); // 取ったらすぐ放しておる
+  });
+
+  test('他の process が flock(LOCK_EX) で握っておる間は空いておらぬ', async () => {
+    const dir = tmp();
+    const lock = `${dir}/watch.lock`;
+    const ready = `${dir}/ready`;
+    // 芯と同じ呼び出し（flock(LOCK_EX|LOCK_NB)）で握り、印を置いて眠る子
+    const script = `
+      const { dlopen, FFIType } = require('bun:ffi');
+      const lib = process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6';
+      const { symbols } = dlopen(lib, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+      const fs = require('node:fs');
+      const fd = fs.openSync(${JSON.stringify(lock)}, 'a');
+      if (symbols.flock(fd, 6) !== 0) process.exit(3);
+      fs.writeFileSync(${JSON.stringify(ready)}, '1');
+      setTimeout(() => process.exit(0), 3000);
+    `;
+    const child = Bun.spawn([process.execPath, '-e', script], { stdout: 'ignore', stderr: 'inherit' });
+    const { existsSync } = require('node:fs') as typeof import('node:fs');
+    for (let i = 0; i < 100 && !existsSync(ready); i++) await Bun.sleep(20);
+    expect(existsSync(ready)).toBe(true);
+    expect(lockIsFree(lock)).toBe(false);
+    expect(await child.exited).toBe(0);
+    expect(lockIsFree(lock)).toBe(true);
+  });
+});
+
+describe('macOS で無効の部品', () => {
+  test('macOS では囲い・檻・honden-kill を一行で並べる', () => {
+    expect(disabledOnPlatform('darwin')).toBe('macOS: 囲い（isolation.level: bwrap）・檻（honden-cage）・honden-kill は無効');
+  });
+
+  test('Linux では何も足さぬ', () => {
+    expect(disabledOnPlatform('linux')).toBeNull();
   });
 });

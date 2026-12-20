@@ -93,7 +93,7 @@ const HELP_KEY = (rest: string[]): string => {
   const two = rest.slice(0, 2).join(' ');
   return HELP[two] ? two : (rest[0] ?? '');
 };
-import { collect as collectStatus, render as renderStatus, coreCheck, corePaths } from './status';
+import { collect as collectStatus, render as renderStatus, coreCheck, corePaths, disabledOnPlatform } from './status';
 import { collect as denialCollect, tally as denialTally, render as denialRender } from './denials';
 import { exportAll } from './export';
 import { serve as serveHttp, LOOPBACK, DASHBOARD_PORT } from './serve';
@@ -2132,6 +2132,8 @@ export function runStatus(dbPath: string | undefined, json: boolean): RunResult 
   for (const st of core.strays) {
     tail.push(`別の正本を見張る芯が居る（pid ${st.pid} → ${st.path}）。畳むのは人の手で`);
   }
+  const disabled = disabledOnPlatform();
+  if (disabled) tail.push(disabled);
   if (absent > 0) tail.push(`${absent} 名が布陣に居らぬ`);
   if (urgent > 0) tail.push(`${urgent} 名に急ぎの未読`);
   // 依存で振れぬ司令の数。中身は cmd list の ⛓ / ⛔ の印で見る（src/deps.ts）。

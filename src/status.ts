@@ -152,12 +152,72 @@ export function corePaths(dbPath: string): { db: string; signal: string; lock: s
   };
 }
 
+/** `flock(2)` の旗。Linux と macOS で同じ数である（BSD の流れ）。 */
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+const LOCK_UN = 8;
+
+let flockFn: ((fd: number, op: number) => number) | null | undefined;
+
+/**
+ * libc の `flock(2)`。外の `flock(1)` は util-linux の物で macOS には無いゆえ、
+ * 芯が握る錠（`flock(LOCK_EX|LOCK_NB)`）と同じ呼び出しを直に撃つ。
+ */
+function flock2(): ((fd: number, op: number) => number) | null {
+  if (flockFn !== undefined) return flockFn;
+  try {
+    const { dlopen, FFIType } = require('bun:ffi') as typeof import('bun:ffi');
+    const lib = process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'libc.so.6';
+    const { symbols } = dlopen(lib, { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+    flockFn = (fd, op) => symbols.flock(fd, op);
+  } catch {
+    flockFn = null;
+  }
+  return flockFn;
+}
+
+/**
+ * 錠が空いておるか（取れたらすぐ放す）。
+ *
+ * 取れぬ・開けぬ・libc を引けぬ時は「空いておらぬ」に倒す——ここで「空いておる」と
+ * 誤れば、生きておる芯を死んだと報せ、人に二本目を立てさせる。
+ */
+export function lockIsFree(path: string): boolean {
+  const flock = flock2();
+  if (!flock) return false;
+  const { openSync, closeSync } = require('node:fs') as typeof import('node:fs');
+  let fd: number;
+  try {
+    fd = openSync(path, 'a');
+  } catch {
+    return false;
+  }
+  try {
+    if (flock(fd, LOCK_EX | LOCK_NB) !== 0) return false;
+    flock(fd, LOCK_UN);
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * macOS で無効にしておる部品の一行。他の土地では `null`。
+ *
+ * 囲い（bwrap と pasta）と檻（Landlock）は macOS に無く、`honden-kill` の守り
+ * （pidfd で掴んだまま撃つ）も作れぬゆえ配っておらぬ。使えると思わせぬよう、
+ * `honden status` に並べる。
+ */
+export function disabledOnPlatform(platform: string = process.platform): string | null {
+  if (platform !== 'darwin') return null;
+  return 'macOS: 囲い（isolation.level: bwrap）・檻（honden-cage）・honden-kill は無効';
+}
+
 export function coreCheck(dbPath: string): CoreCheck {
   const lock = corePaths(dbPath).lock;
-  const tryLock = Bun.spawnSync(['flock', '-n', lock, 'true']);
-  // flock が取れた（exit 0）なら誰も握っておらぬ = 死んでおる。
-  // 錠のファイルが無い場合も flock は作って取る → 死と判ずる（正しい）。
-  const alive = !tryLock.success;
+  // 錠が取れたなら誰も握っておらぬ = 死んでおる。
+  // 錠のファイルが無い場合も作って取る → 死と判ずる（正しい）。
+  const alive = !lockIsFree(lock);
 
   const strays: { pid: string; path: string }[] = [];
   const ps = Bun.spawnSync(['ps', '-eo', 'pid,args']);
