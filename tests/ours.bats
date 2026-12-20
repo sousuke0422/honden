@@ -11,9 +11,11 @@
 setup() {
   ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
   command -v tmux >/dev/null || skip "tmux が無い"
+  # 包む前に実の tmux の道を引く（/usr/bin とは限らぬ。macOS の Homebrew は別の道）
+  REAL_TMUX="$(command -v tmux)"
   SOCK="hondenours-${BATS_RUN_TMPDIR##*/}-$$"
   WRAP="$BATS_TEST_TMPDIR/wrap"; mkdir -p "$WRAP"
-  printf '#!/usr/bin/env bash\nexec /usr/bin/tmux -L "%s" "$@"\n' "$SOCK" > "$WRAP/tmux"
+  printf '#!/usr/bin/env bash\nexec "%s" -L "%s" "$@"\n' "$REAL_TMUX" "$SOCK" > "$WRAP/tmux"
   chmod +x "$WRAP/tmux"
   export PATH="$WRAP:$PATH"
   export HONDEN_DB="$BATS_TEST_TMPDIR/h.db"
@@ -24,10 +26,10 @@ setup() {
 }
 
 teardown() {
-  /usr/bin/tmux -L "$SOCK" kill-server 2>/dev/null || true
+  "$REAL_TMUX" -L "$SOCK" kill-server 2>/dev/null || true
 }
 
-alive() { /usr/bin/tmux -L "$SOCK" has-session -t "=$1" 2>/dev/null; }
+alive() { "$REAL_TMUX" -L "$SOCK" has-session -t "=$1" 2>/dev/null; }
 
 @test "己の置き場を指す印の陣だけを畳む。似た名・印無しは残す" {
   tmux set-option -t honden        @honden "$ROOT"

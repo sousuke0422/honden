@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 // scripts/setup_githooks.sh を、使い捨ての repo で撃つ。本物の ~/.git-hooks も本陣の git config も
@@ -149,7 +149,9 @@ describe('setup_githooks.sh（使い捨ての repo）', () => {
       expect(commitStatus).toBe(0);
       // 路は本の木の .githooks を指す絶対路で、新しい木へ写されても同じ先を指す
       const p = sh('git', ['config', 'core.hooksPath'], wt, b.env).stdout.trim();
-      expect(p).toBe(join(b.repo, '.githooks'));
+      expect(isAbsolute(p)).toBe(true);
+      // macOS の tmp は /var → /private/var の別名の下にある。両側を実体の道に解いて比べる
+      expect(realpathSync(p)).toBe(realpathSync(join(b.repo, '.githooks')));
       // strip が効く・人の共著は残る・global の Assisted-by に当たる鎖が働く
       expect(message).not.toContain('cursoragent@cursor.com');
       expect(message).toContain('Co-authored-by: Alice <alice@example.com>');

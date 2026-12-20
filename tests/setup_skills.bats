@@ -5,6 +5,20 @@
 
 load helpers
 
+# 実体の道（dir の link を辿った物理の道）。macOS の tmp は /var → /private/var の別名の下にあるゆえ、
+# 比べる両側をこれで解く。在らぬ先を指す link なら空を返し、比べは落ちる。
+realp() { (cd -P "$1" 2>/dev/null && pwd -P); }
+
+# dir の直下の名と種（d・l・f）を並べる。GNU の find -printf '%f %y' の代わり（隠れた名も含む）。
+entries() {
+  local e t
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ -L "$e" ]; then t=l; elif [ -d "$e" ]; then t=d; else t=f; fi
+    printf '%s %s\n' "${e##*/}" "$t"
+  done | sort
+}
+
 setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
   PROJ="$BATS_TEST_TMPDIR/proj"
@@ -25,7 +39,7 @@ setup() {
   [ -L "$PROJ/.claude/skills/honden-coder" ]
   [ -f "$PROJ/.claude/skills/honden-coder/SKILL.md" ]
   # skill-creator は棚では近道だが、繋ぎは実体（vendor/…）を指す
-  tgt=$(readlink -f "$PROJ/.claude/skills/skill-creator")
+  tgt=$(realp "$PROJ/.claude/skills/skill-creator")
   [[ "$tgt" == */skills/vendor/skill-creator ]]
 }
 
@@ -81,15 +95,15 @@ setup() {
   cp "$ROOT/scripts/setup_skills.sh" "$FAKE/scripts/"
   cp -r "$ROOT/skills" "$FAKE/skills"
   echo claude-owned > "$FAKE/.claude/skills/mine"
-  before="$(find "$FAKE/.claude/skills" -mindepth 1 -maxdepth 1 -printf '%f %y\n' | sort)"
+  before="$(entries "$FAKE/.claude/skills")"
 
   run bash "$FAKE/scripts/setup_skills.sh" --codex honden-coder skill-creator
   [ "$status" -eq 0 ]
   [ -L "$HOME/.agents/skills/honden-coder" ]
   [ -f "$HOME/.agents/skills/honden-coder/SKILL.md" ]
   [ -L "$HOME/.agents/skills/skill-creator" ]
-  [[ "$(readlink -f "$HOME/.agents/skills/skill-creator")" == */skills/vendor/skill-creator ]]
-  after="$(find "$FAKE/.claude/skills" -mindepth 1 -maxdepth 1 -printf '%f %y\n' | sort)"
+  [[ "$(realp "$HOME/.agents/skills/skill-creator")" == */skills/vendor/skill-creator ]]
+  after="$(entries "$FAKE/.claude/skills")"
   [ "$after" = "$before" ]
   run cat "$FAKE/.claude/skills/mine"
   assert_output "claude-owned"
@@ -101,7 +115,7 @@ setup() {
   [ -L "$HOME/.agents/skills/honden-coder" ]
   [ -L "$HOME/.agents/skills/find-skills" ]
   [ -L "$HOME/.agents/skills/japanese-tech-writing" ]
-  [[ "$(readlink -f "$HOME/.agents/skills/find-skills")" == */skills/vendor/find-skills ]]
+  [[ "$(realp "$HOME/.agents/skills/find-skills")" == */skills/vendor/find-skills ]]
 }
 
 @test "--codex は実体を上書きせず、二度目は同じ link を保つ" {
@@ -115,11 +129,11 @@ setup() {
 
   rm -r "$HOME/.agents/skills/honden-coder"
   bash "$ROOT/scripts/setup_skills.sh" --codex honden-coder >/dev/null
-  first="$(readlink -f "$HOME/.agents/skills/honden-coder")"
+  first="$(realp "$HOME/.agents/skills/honden-coder")"
   run bash "$ROOT/scripts/setup_skills.sh" --codex honden-coder
   [ "$status" -eq 0 ]
   [[ "$output" == *"繋ぎ済み"* ]]
-  [ "$(readlink -f "$HOME/.agents/skills/honden-coder")" = "$first" ]
+  [ "$(realp "$HOME/.agents/skills/honden-coder")" = "$first" ]
 }
 
 @test "--codex --unlink は己の link だけ外し、旧 namespace を巻き込まぬ" {
@@ -132,7 +146,7 @@ setup() {
   [ "$status" -eq 0 ]
   [ ! -e "$HOME/.agents/skills/honden-coder" ]
   [ -L "$HOME/.codex/skills/shogun" ]
-  [ "$(readlink -f "$HOME/.codex/skills/shogun")" = "$legacy" ]
+  [ "$(realp "$HOME/.codex/skills/shogun")" = "$(realp "$legacy")" ]
 
   run bash "$ROOT/scripts/setup_skills.sh" --codex --unlink shogun
   [ "$status" -eq 0 ]
@@ -147,7 +161,7 @@ setup() {
   run bash "$ROOT/scripts/setup_skills.sh" --codex skill-creator
   [ "$status" -eq 0 ]
   [[ "$output" == *"他所の link を指しておる。触らぬ"* ]]
-  [ "$(readlink -f "$HOME/.agents/skills/skill-creator")" = "$other" ]
+  [ "$(realp "$HOME/.agents/skills/skill-creator")" = "$(realp "$other")" ]
 }
 
 @test "--codex --unlink は他所を指す link を外さぬ" {
@@ -159,7 +173,7 @@ setup() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"他所の link を指しておる。触らぬ"* ]]
   [ -L "$HOME/.agents/skills/skill-creator" ]
-  [ "$(readlink -f "$HOME/.agents/skills/skill-creator")" = "$other" ]
+  [ "$(realp "$HOME/.agents/skills/skill-creator")" = "$(realp "$other")" ]
 }
 
 @test "繋ぎ先を作れなければ非0で止まり、成功を述べぬ" {
@@ -202,7 +216,7 @@ setup() {
   run env PATH="$HOME/bin:$PATH" bash "$ROOT/scripts/setup_skills.sh" --codex skill-creator
   [ "$status" -ne 0 ]
   [[ "$output" != *"繋ぎ直した"* ]]
-  [ "$(readlink -f "$HOME/.agents/skills/skill-creator")" = "$ROOT/skills/honden-coder" ]
+  [ "$(realp "$HOME/.agents/skills/skill-creator")" = "$(realp "$ROOT/skills/honden-coder")" ]
 }
 
 @test "--project と --codex の曖昧な併用は書く前に拒む" {
@@ -220,7 +234,7 @@ setup() {
 
   run bash "$script" --codex skill-creator
   [ "$status" -eq 0 ]
-  [ "$(readlink -f "$target")" = "$(readlink -f "$ROOT/skills/skill-creator")" ]
+  [ "$(realp "$target")" = "$(realp "$ROOT/skills/skill-creator")" ]
   run bash "$script" --codex skill-creator
   [ "$status" -eq 0 ]
   [[ "$output" == *"繋ぎ済み"* ]]
@@ -229,9 +243,9 @@ setup() {
   rm "$target"
   ln -s "$ROOT/skills/honden-coder" "$target"
   run bash "$script" --codex skill-creator
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   [[ "$output" == *"繋ぎ直した"* ]]
-  [ "$(readlink -f "$target")" = "$(readlink -f "$ROOT/skills/skill-creator")" ]
+  [ "$(realp "$target")" = "$(realp "$ROOT/skills/skill-creator")" ]
 
   run bash "$script" --codex --unlink skill-creator
   [ "$status" -eq 0 ]
@@ -265,6 +279,6 @@ setup() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"他所の link を指しておる。触らぬ"* ]]
     [ -L "$target" ]
-    [ "$(readlink "$target")" = "$other" ]
+    [ "$(readlink "$target")" = "$(realp "$other")" ]
   done
 }

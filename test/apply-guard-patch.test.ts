@@ -240,11 +240,12 @@ describe('apply_guard_patch.sh — trailer は Assisted-by の一行と完全に
   const post: [string, string, string][] = [
     [
       'Signed-off-by を Assisted-by の前に足す',
-      `sed -i '/^Assisted-by:/i ${SOB}' "$1"`,
+      // GNU の sed -i（拡張子なし・i の一行の形）は BSD の sed に無いゆえ、awk で書いて差し替える
+      `awk -v line='${SOB}' '/^Assisted-by:/ { print line } { print }' "$1" > "$1.tmp" && mv "$1.tmp" "$1"`,
       'Signed-off-by',
     ],
     ['Assisted-by をもう一行足す', `printf '%s\\n' '${ASSISTED}' >> "$1"`, 'Assisted-by'],
-    ['Assisted-by の値を書き換える', `sed -i 's/^Assisted-by: .*/Assisted-by: other/' "$1"`, 'Assisted-by'],
+    ['Assisted-by の値を書き換える', `sed 's/^Assisted-by: .*/Assisted-by: other/' "$1" > "$1.tmp" && mv "$1.tmp" "$1"`, 'Assisted-by'],
   ];
   for (const [name, body, extra] of post) {
     test(`commit 後: hook が ${name}と、commit を解いて戻し、余分な trailer の名を出す`, () => {
@@ -309,7 +310,7 @@ describe('apply_guard_patch.sh — trailer は Assisted-by の一行と完全に
     const b = sandbox();
     const dir = join(b.repo, '.git/hooks');
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'commit-msg'), `#!/bin/sh\nsed -i 's/^Assisted-by: .*/Assisted-by: other/' "$1"\n`);
+    writeFileSync(join(dir, 'commit-msg'), `#!/bin/sh\nsed 's/^Assisted-by: .*/Assisted-by: other/' "$1" > "$1.tmp" && mv "$1.tmp" "$1"\n`);
     chmodSync(join(dir, 'commit-msg'), 0o755);
     const r = apply(b, args(b));
     expect(r.status, r.stderr).toBe(1);

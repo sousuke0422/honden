@@ -49,9 +49,11 @@ setup() {
   # 元の先頭が 0 なら 1 へ、それ以外は 0 へ——元の字に依らず必ず変わる
   before=$(cat "$SERVE/SHA256SUMS")
   case "$before" in
-    0*) sed -i '1s/^./1/' "$SERVE/SHA256SUMS" ;;
-    *)  sed -i '1s/^./0/' "$SERVE/SHA256SUMS" ;;
+    0*) to=1 ;;
+    *)  to=0 ;;
   esac
+  # GNU の sed -i は BSD の sed に無いゆえ、一時の file に書いて差し替える
+  sed "1s/^./$to/" "$SERVE/SHA256SUMS" > "$SERVE/SHA256SUMS.tmp" && mv "$SERVE/SHA256SUMS.tmp" "$SERVE/SHA256SUMS"
   after=$(cat "$SERVE/SHA256SUMS")
   [ "$before" != "$after" ]   # 仕込みが効かなんだら、ここで試験ごと落とす
   run bash "$ROOT/scripts/setup_task_cli.sh" --yes
