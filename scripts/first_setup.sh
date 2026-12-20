@@ -67,7 +67,7 @@ for a in "$@"; do
   何も付けねば、その都度訊く。
 USAGE
       exit 0 ;;
-    *) echo "  知らぬ旗である: $a（--help を見られよ）" >&2; exit 2 ;;
+    *) echo "  知らぬ旗である: ${a}（--help を見られよ）" >&2; exit 2 ;;
   esac
 done
 
@@ -166,7 +166,7 @@ case "$UNAME_S" in
       die "道の先の bash が古い（${bash_ver}）。macOS の /bin/bash は 3.2 で止まっておる。brew install bash で入れ、$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin を PATH の先に置いてから打ち直されよ"
     fi
     info "bash ${bash_ver}（道の先）" ;;
-  *) warn "見知らぬ土地である（$UNAME_S）。動くかは分からぬ" ;;
+  *) warn "見知らぬ土地である（${UNAME_S}）。動くかは分からぬ" ;;
 esac
 note "土地: $UNAME_S"
 
@@ -242,7 +242,7 @@ need() {
     note "$cmd: OK"
     return 0
   fi
-  warn "$cmd が無い（$why）"
+  warn "$cmd が無い（${why}）"
   if pkg_install "$pkg"; then
     if have "$cmd"; then ok "$cmd — 入った"; note "$cmd: 入れた"; return 0; fi
   fi
@@ -263,7 +263,7 @@ if have tmux; then
   TMUX_MAJOR="${TMUX_V%%.*}"
   if [ -n "${TMUX_MAJOR:-}" ] && [ "$TMUX_MAJOR" -lt 3 ] 2>/dev/null; then
     warn "tmux $TMUX_V は古い。3.0 以上が要る（pane の名札に依っておる）"
-    note "tmux: **古い（$TMUX_V）**"
+    note "tmux: **古い（${TMUX_V}）**"
     MISSING=$((MISSING + 1))
   else
     info "tmux $TMUX_V"
@@ -486,7 +486,7 @@ for r in d:
     fi
     [ -n "$TAG" ] || die "出し物が無い（まだ一つも出しておらぬ）。--build で建てられよ"
     if [ "$PRERELEASE" = true ]; then
-      warn "仮の版（prerelease）を降ろす: $TAG。/releases/latest は prerelease を返さぬゆえ、一覧から採った"
+      warn "仮の版（prerelease）を降ろす: ${TAG}。/releases/latest は prerelease を返さぬゆえ、一覧から採った"
     fi
     info "降ろす版: $TAG"
 
@@ -578,8 +578,8 @@ for r in d:
       mv -f "$TMPD/$b-$OS-$ARCH" "$ROOT/bin/$b"
     done
     ok "$TAG を置いた"
-    if [ "$SKIP_SIG" = 1 ]; then note "本体: 降ろした（$TAG・**署名は検めておらぬ**）"
-    else note "本体: 降ろした（$TAG・署名検証済み）"; fi
+    if [ "$SKIP_SIG" = 1 ]; then note "本体: 降ろした（${TAG}・**署名は検めておらぬ**）"
+    else note "本体: 降ろした（${TAG}・署名検証済み）"; fi
   fi
 fi
 
