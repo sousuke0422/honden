@@ -7,7 +7,6 @@ import { openStore, tx } from '../src/store';
 import { syncRoster, roster } from '../src/roster';
 import { deliver, summarize, type Summary } from '../src/inbox';
 import {
-  markSince,
   nudgeSnapshot,
   plan,
   startClocks,
@@ -15,6 +14,7 @@ import {
   type NudgeSnapshot,
 } from '../src/nudge';
 import { runNudge } from '../src/main';
+import { setMode } from '../src/mode';
 import type { Pane } from '../src/pane';
 
 const T0 = new Date('2026-11-11T00:00:00.000Z');
@@ -61,6 +61,27 @@ function legacySnapshot(db: ReturnType<typeof seeded>): NudgeSnapshot {
   return { entries, summaries, states, oldestUnread };
 }
 
+/** 最適化前の時計更新。比較試験だけに残す。 */
+function legacyMarkSince(db: ReturnType<typeof seeded>, agent: string, now: Date): void {
+  const cur = db.query('SELECT since FROM nudge WHERE agent = ?').get(agent) as { since: string | null } | null;
+  if (cur?.since) {
+    const oldest = db
+      .query('SELECT MIN(created_at) t FROM inbox WHERE agent = ? AND read = 0')
+      .get(agent) as { t: string | null };
+    if (oldest.t && oldest.t > cur.since) {
+      db.prepare(
+        `UPDATE nudge SET since = ?, last_level = NULL, hold_reason = NULL, hold_at = NULL,
+         hold_resend_count = 0, hold_resent_at = NULL WHERE agent = ?`,
+      ).run(now.toISOString(), agent);
+      return;
+    }
+  }
+  db.prepare(
+    `INSERT INTO nudge(agent, since) VALUES (?,?)
+     ON CONFLICT(agent) DO UPDATE SET since = COALESCE(nudge.since, excluded.since)`,
+  ).run(agent, now.toISOString());
+}
+
 describe('nudge の一巡写し', () => {
   test('複数人・busy 再計画・保留を含めても旧来の一人ずつの判じと同じ plan になる', () => {
     const db = seeded();
@@ -69,9 +90,9 @@ describe('nudge の一巡写し', () => {
       mail(db, 'm2', 'ashigaru1', 'cmd_update');
       mail(db, 'm3', 'ashigaru2', 'task_assigned');
       mail(db, 'm4', 'karo', 'report_received');
-      markSince(db, 'ashigaru1', T0);
-      markSince(db, 'ashigaru2', T0);
-      markSince(db, 'karo', T0);
+      legacyMarkSince(db, 'ashigaru1', T0);
+      legacyMarkSince(db, 'ashigaru2', T0);
+      legacyMarkSince(db, 'karo', T0);
       db.run("UPDATE nudge SET hold_reason = 'undated-limit', hold_at = ? WHERE agent = 'ashigaru2'", [T0.toISOString()]);
     });
     const busy = new Set(['ashigaru1']);
@@ -127,13 +148,69 @@ describe('nudge の一巡写し', () => {
     db.close();
   });
 
+  test('pane 列挙中に attended へ戻れば、将軍へ合図を撃たない', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'honden-nudge-snapshot-'));
+    dirs.push(dir);
+    const path = join(dir, 'honden.db');
+    const db = seeded(path);
+    mail(db, 'm1', 'shogun', 'cmd_update');
+    setMode(db, 'shogun', 'autonomous', { until: '6h' });
+    const panes = new Map(PANES);
+    panes.set('shogun', { id: '%0', label: 'test:shogun.0' });
+    let sent = 0;
+    const result = await runNudge(
+      path, false, false, undefined, 'core',
+      () => {
+        setMode(db, 'shogun', 'attended');
+        return panes;
+      },
+      () => false,
+      () => null,
+      async () => { sent++; return { ok: true }; },
+    );
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('殿が在席ゆえ撃たぬ');
+    expect(sent).toBe(0);
+    db.close();
+  });
+
+  test('busy capture 中に attended へ戻れば、再 plan で将軍へ合図を撃たない', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'honden-nudge-snapshot-'));
+    dirs.push(dir);
+    const path = join(dir, 'honden.db');
+    const db = seeded(path);
+    mail(db, 'm1', 'shogun', 'cmd_update');
+    mail(db, 'm2', 'ashigaru1', 'cmd_update');
+    legacyMarkSince(db, 'shogun', T0);
+    legacyMarkSince(db, 'ashigaru1', T0);
+    setMode(db, 'shogun', 'autonomous', { until: '6h' });
+    const panes = new Map(PANES);
+    panes.set('shogun', { id: '%0', label: 'test:shogun.0' });
+    const sent: string[] = [];
+    const result = await runNudge(
+      path, false, false, undefined, 'core',
+      () => panes,
+      (pane) => {
+        if (pane.id !== '%2') return false;
+        setMode(db, 'shogun', 'attended');
+        return true;
+      },
+      () => null,
+      async (p) => { sent.push(p.agent); return { ok: true }; },
+    );
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('殿が在席ゆえ撃たぬ');
+    expect(sent).not.toContain('shogun');
+    db.close();
+  });
+
   test('busy capture 中に保留へ変われば、再 plan は新しい状態を読む', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'honden-nudge-snapshot-'));
     dirs.push(dir);
     const path = join(dir, 'honden.db');
     const db = seeded(path);
     mail(db, 'm1', 'ashigaru1', 'cmd_update');
-    markSince(db, 'ashigaru1', T0);
+    legacyMarkSince(db, 'ashigaru1', T0);
     const result = await runNudge(
       path, true, false, undefined, 'core',
       () => PANES,
@@ -211,7 +288,7 @@ function nudgeRow(db: ReturnType<typeof seeded>) {
 function expectSnapshotClockToMatchMarkSince(seed: ClockSeed) {
   const oldPath = clockDb(seed);
   const snapshotPath = clockDb(seed);
-  markSince(oldPath, 'ashigaru1', NOW);
+  legacyMarkSince(oldPath, 'ashigaru1', NOW);
   startClocks(snapshotPath, NOW, {
     autonomous: true,
     snapshot: nudgeSnapshot(snapshotPath),
@@ -219,7 +296,7 @@ function expectSnapshotClockToMatchMarkSince(seed: ClockSeed) {
   expect(nudgeRow(snapshotPath)).toEqual(nudgeRow(oldPath));
 }
 
-describe('snapshot の時計更新は markSince と同じ', () => {
+describe('snapshot の時計更新は旧来の判じと同じ', () => {
   test('since が無ければ同じ刻を始点にする', () => {
     expectSnapshotClockToMatchMarkSince({ unreadAt: T0 });
   });

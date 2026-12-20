@@ -1087,12 +1087,11 @@ async function runNudgeInner(
   // 前回の残りから始まってしまう。
   // 時計を進める判じは一括で読んだ写しを使う。pane の列挙中に ack が
   // 入ることはあるので、撃つ計画にはこの写しを使い回さない。
-  const autonomous = getMode(db, now).mode === 'autonomous';
-  startClocks(db, now, { wakeShogun, autonomous, snapshot: nudgeSnapshot(db) });
+  startClocks(db, now, { wakeShogun, snapshot: nudgeSnapshot(db) });
 
   const paneMap = paneReader();
   let snapshot = nudgeSnapshot(db);
-  let plans = plan(db, now, { wakeShogun, autonomous, panes: paneMap, snapshot });
+  let plans = plan(db, now, { wakeShogun, panes: paneMap, snapshot });
   // 段 3 の的が手すきかを見る。busy の相手に文脈消しを撃っても拒まれる
   // （codex 実測）ゆえ、塞がっておる者は素の合図へ降ろして延期する。
   // 画面だけでは見逃す（cursor は長い命の間 'ctrl+c to stop' を出さぬ）ゆえ、
@@ -1114,7 +1113,7 @@ async function runNudgeInner(
     // capture 中にも ack や保留解除は起こりうる。旧い未読数・状態で撃たぬよう、
     // 再 plan の直前だけは正本を読み直す。
     snapshot = nudgeSnapshot(db);
-    plans = plan(db, now, { wakeShogun, autonomous, busy, busyReason, panes: paneMap, snapshot });
+    plans = plan(db, now, { wakeShogun, busy, busyReason, panes: paneMap, snapshot });
   }
   // 枠切れを先に読む。時刻付きは既存の待ち、時刻無しは上役の判断へ回す。
   // 未知の通知を含む無応答は、文脈を消す直前に保留する。
