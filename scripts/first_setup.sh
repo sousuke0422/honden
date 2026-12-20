@@ -255,7 +255,14 @@ need tmux tmux "陣を組む"
 need curl curl "配りと生死の確かめ"
 need flock util-linux "芯の二重起動を防ぐ"
 need git git "取り込みと持ち場の見張り"
-need sha256sum coreutils "降ろした物を照らす"
+# 照らしの道具。coreutils の sha256sum が無く、macOS の shasum が在れば、それで代える（出力の形は同じ）
+sha256() { if have sha256sum; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+if ! have sha256sum && have shasum; then
+  ok "shasum — あり（sha256sum の代わりに照らす）"
+  note "sha256sum: shasum で代える"
+else
+  need sha256sum coreutils "降ろした物を照らす"
+fi
 
 # tmux の版。3.0 未満では pane の名札（@agent_id）が扱えぬ。
 if have tmux; then
@@ -566,7 +573,7 @@ for r in d:
     n=$(grep -c . "$want" 2>/dev/null || echo 0)
     [ "$n" -eq "${#BINS[@]}" ] \
       || die "降ろした物が検めを通らなんだ（数の紙に ${#BINS[@]} 本のはずが $n 本）。**一つも置いておらぬ**"
-    ( cd "$TMPD" && sha256sum -c --quiet want.txt ) \
+    ( cd "$TMPD" && sha256 -c --status want.txt ) \
       || die "降ろした物が検めを通らなんだ。**一つも置いておらぬ**"
     ok "六本とも数が合うた"
 

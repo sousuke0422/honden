@@ -83,7 +83,7 @@ setup() {
   # 実 repo を汚さぬよう、棚ごと写した贋の根で確かめる
   FAKE="$BATS_TEST_TMPDIR/root"; mkdir -p "$FAKE/scripts"
   cp "$ROOT/scripts/setup_skills.sh" "$FAKE/scripts/"
-  cp -r "$ROOT/skills" "$FAKE/skills"
+  cp -R "$ROOT/skills" "$FAKE/skills"  # -R: 近道の symlink を辿らず、link のまま写す（macOS の cp -r は辿る）
   run bash "$FAKE/scripts/setup_skills.sh" honden-coder
   [ "$status" -eq 0 ]
   [ -L "$FAKE/.claude/skills/honden-coder" ]
@@ -93,7 +93,7 @@ setup() {
   FAKE="$HOME/root"
   mkdir -p "$FAKE/scripts" "$FAKE/.claude/skills"
   cp "$ROOT/scripts/setup_skills.sh" "$FAKE/scripts/"
-  cp -r "$ROOT/skills" "$FAKE/skills"
+  cp -R "$ROOT/skills" "$FAKE/skills"  # -R: 近道の symlink を辿らず、link のまま写す（macOS の cp -r は辿る）
   echo claude-owned > "$FAKE/.claude/skills/mine"
   before="$(entries "$FAKE/.claude/skills")"
 
@@ -279,6 +279,6 @@ setup() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"他所の link を指しておる。触らぬ"* ]]
     [ -L "$target" ]
-    [ "$(readlink "$target")" = "$(realp "$other")" ]
+    [ "$(readlink "$target")" = "$other" ]
   done
 }
