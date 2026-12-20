@@ -83,7 +83,11 @@ jobs:
       - name: core/guard の試験
         run: cargo test --manifest-path core/guard/Cargo.toml
 
+      # honden-kill の macOS 版（libproc で系譜を辿り、kqueue で終わりを見張る）。実の process を
+      # 起こして、子孫を止める・子孫でない者を断る事を、この土地でだけ撃つ。
+      - name: core/kill の試験
+        run: cargo test --manifest-path core/kill/Cargo.toml
+
       # ── 後で足す ──
       #   ・bun を入れて `bun run typecheck`・`bun test`
       #   ・tmux と bats を brew で入れて `bats tests/`
-      #   ・core/kill の `cargo test`（Mac 版が入ってから）

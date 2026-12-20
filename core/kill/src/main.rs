@@ -32,6 +32,10 @@
 
 use std::process::Command;
 
+mod lineage;
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// `pidfd_open(2)` と `pidfd_send_signal(2)`。
 ///
 /// # なぜ pid で撃たぬか
@@ -54,16 +58,20 @@ use std::process::Command;
 ///
 /// いま当たっているから良い、では arm64 の `c_char` と同じ轍になる。
 /// **土地で変わる数を、数で書かぬ。**
+#[cfg(target_os = "linux")]
 const SYS_PIDFD_SEND_SIGNAL: libc::c_long = libc::SYS_pidfd_send_signal;
+#[cfg(target_os = "linux")]
 const SYS_PIDFD_OPEN: libc::c_long = libc::SYS_pidfd_open;
 
 /// その process を掴む。掴めねば `None`（既に居らぬか、権が無い）。
+#[cfg(target_os = "linux")]
 fn pidfd_open(pid: i32) -> Option<i32> {
     let fd = unsafe { libc::syscall(SYS_PIDFD_OPEN, pid as libc::c_int, 0 as libc::c_uint) };
     if fd < 0 { None } else { Some(fd as i32) }
 }
 
 /// 掴んだ相手へ送る。**番号ではなく fd へ送るゆえ、使い回しが届かぬ。**
+#[cfg(target_os = "linux")]
 fn pidfd_send_signal(fd: i32, sig: i32) -> Result<(), std::io::Error> {
     let rc = unsafe {
         libc::syscall(
@@ -106,11 +114,18 @@ fn die(reason: &str, msg: &str) -> ! {
 /// 素朴に空白で割ると `(bash foo)` のような名で桁がずれる。
 /// `src/anchor.ts` の `parentOf` と同じ流儀にしてある——**二箇所で違う辿り方を
 /// すると、片方を直した日にもう片方が取り残される。**
+#[cfg(target_os = "linux")]
 fn parent_of(pid: i32) -> Option<i32> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let close = text.rfind(')')?;
     let rest: Vec<&str> = text.get(close + 2..)?.split_whitespace().collect();
     rest.get(1)?.parse::<i32>().ok().filter(|p| *p > 0)
+}
+
+/// macOS: libproc で親を読む。読めねば `None`（呼び手は辿りを止める＝撃たぬ側へ倒れる）。
+#[cfg(target_os = "macos")]
+fn parent_of(pid: i32) -> Option<i32> {
+    macos::info(pid).map(|i| i.ppid).filter(|p| *p > 0)
 }
 
 /// `pid` から根へ辿った並び（己を含む）。
@@ -174,13 +189,24 @@ fn journal(line: &str) {
     }
 }
 
+/// 土地ごとの守りの注。Linux は pidfd で掴むので、書き足す物が無い。
+#[cfg(target_os = "linux")]
+const PLATFORM_NOTE: &str = "";
+#[cfg(target_os = "macos")]
+const PLATFORM_NOTE: &str = "
+
+  ▲ macOS: process を掴む fd（pidfd）が無い。pid の番号へ撃つので、検めてから撃つまでの間に
+    相手が終わって番号が渡れば、別の process に当たりうる（窓は残り、Linux より守りが弱い）。
+    狭めるために、系譜の全員の親と開始時刻を撃つ直前に照らし直し、終わりを見張る。
+    取れぬ・読めぬ・食い違う時は撃たぬ。";
+
 fn usage() -> ! {
     eprintln!(
         "  honden-kill <pid> [--signal TERM|INT|HUP]
 
   己の pane の系譜の下にある process だけを撃つ。
   群れを撃つ形（負の pid・0・複数）は受けぬ。
-  生の kill / pkill / killall は門（D006）が拒む。ここが唯一の道である。"
+  生の kill / pkill / killall は門（D006）が拒む。ここが唯一の道である。{PLATFORM_NOTE}"
     );
     std::process::exit(2)
 }
@@ -263,6 +289,12 @@ fn main() {
         die("self", "己または pane の根は撃たぬ");
     }
 
+    deliver(pid, root, sig, sig_name);
+}
+
+/// Linux: **掴む → 検める → 掴んだまま撃つ。**（本体は変えておらぬ）
+#[cfg(target_os = "linux")]
+fn deliver(pid: i32, root: i32, sig: i32, sig_name: &str) {
     // ── ここから順が肝である ──
     //
     // **掴む → 検める → 掴んだまま撃つ。**
@@ -296,6 +328,49 @@ fn main() {
         }
         Err(e) => {
             unsafe { libc::close(fd) };
+            journal(&format!("failed\tpid={pid}\tsig={sig_name}\terr={e}"));
+            eprintln!("  撃てなんだ（pid {pid}）: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// macOS: pidfd が無いので、**見張る → 辿って控える → 照らし直す → 終わっておらぬか見る → 撃つ**。
+/// 守りは Linux より弱い（pid の使い回しの窓が残る）。どの段も、取れぬ・読めぬ・食い違うなら撃たぬ。
+#[cfg(target_os = "macos")]
+fn deliver(pid: i32, root: i32, sig: i32, sig_name: &str) {
+    use macos::Stop;
+    match macos::signal_descendant(&macos::LibProc, root, pid, sig) {
+        Ok(()) => {
+            journal(&format!("sent\tpid={pid}\tsig={sig_name}\troot={root}\tmode=libproc"));
+            println!("  {sig_name} を送った（pid {pid}・pane {root} の下。macOS ゆえ使い回しの窓は残る）");
+        }
+        Err(Stop::Refused(r)) => {
+            journal(&format!("refused\tpid={pid}\treason={}\troot={root}\tmode=libproc", r.reason()));
+            match r {
+                lineage::Refusal::Outside => {
+                    eprintln!("  その process は己の pane（pid {root}）の下におらぬ。他人の物は撃たぬ")
+                }
+                lineage::Refusal::Changed(p) => {
+                    eprintln!("  系譜の素性が撃つ直前に変わった（pid {p}）。別の process かもしれぬので撃たぬ")
+                }
+                lineage::Refusal::Unreadable(p) => {
+                    eprintln!("  系譜の素性が読めぬ（pid {p}）。読めぬ物は通さず、撃たぬ")
+                }
+                lineage::Refusal::TooDeep => eprintln!("  系譜が深すぎる。辿り切れぬので撃たぬ"),
+            }
+            std::process::exit(2);
+        }
+        Err(Stop::NoWatch(e)) => {
+            die("no-such-process", &format!("その process を見張れぬ（pid {pid}）: {e}"));
+        }
+        Err(Stop::Exited) => {
+            die("exited", &format!("見張りを立てた後で終わっておった（pid {pid}）。番号が渡ったかもしれぬので撃たぬ"));
+        }
+        Err(Stop::WatchFailed(e)) => {
+            die("watch-failed", &format!("終わりの見張りが読めぬ（pid {pid}）: {e}。読めぬ物は通さず、撃たぬ"));
+        }
+        Err(Stop::Send(e)) => {
             journal(&format!("failed\tpid={pid}\tsig={sig_name}\terr={e}"));
             eprintln!("  撃てなんだ（pid {pid}）: {e}");
             std::process::exit(1);
