@@ -17,7 +17,6 @@ import {
   plan,
   record,
   forget,
-  markSince,
   levelFor,
   ATTENDED_SILENT,
   LEVEL_2_AFTER_MS,
@@ -43,6 +42,11 @@ const PANES = new Map<string, Pane>([
   ['ashigaru1', { id: '%4', label: 'multiagent:agents.1' }],
   ['ashigaru2', { id: '%5', label: 'multiagent:agents.2' }],
 ]);
+
+/** 試験の未読時計は、本番と同じ一括更新の口から始める。 */
+function startClockForTest(db: ReturnType<typeof openStore>, _agent: string, now: Date): void {
+  startClocks(db, now, { autonomous: true });
+}
 
 const T0 = new Date('2026-08-26T10:00:00Z');
 const at = (ms: number) => new Date(T0.getTime() + ms);
@@ -92,7 +96,7 @@ describe('殿が在席かで宛先が変わる', () => {
   const withShogunUnread = () => {
     const db = seeded();
     unreadFor(db, ATTENDED_SILENT);
-    markSince(db, ATTENDED_SILENT, T0);
+    startClockForTest(db, ATTENDED_SILENT, T0);
     return db;
   };
 
@@ -128,7 +132,7 @@ describe('殿が在席かで宛先が変わる', () => {
   test('自律でも他の者への扱いは変わらぬ', () => {
     const db = seeded();
     unreadFor(db, 'karo');
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
     setMode(db, 'shogun', 'autonomous', { now: T0 });
     expect(find(plan(db, T0, { panes: PANES }), 'karo')!.send).toBe(true);
   });
@@ -187,7 +191,7 @@ describe('撃つ中身', () => {
   test('段 1 は合図の形（inbox_notice）', () => {
     const db = seeded();
     unreadFor(db, 'karo', 2);
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
     const p = find(plan(db, T0, { panes: PANES }), 'karo')!;
     expect(p.level).toBe(1);
     expect(p.text).toContain('inbox_notice');
@@ -197,7 +201,7 @@ describe('撃つ中身', () => {
   test('Copilot は段 2 で先に Escape×2 と Ctrl-C', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru2');
-    markSince(db, 'ashigaru2', T0);
+    startClockForTest(db, 'ashigaru2', T0);
     const p = find(plan(db, at(LEVEL_2_AFTER_MS), { panes: PANES }), 'ashigaru2')!;
     expect(p.level).toBe(2);
     expect(p.hardRecovery).toBe(true);
@@ -206,7 +210,7 @@ describe('撃つ中身', () => {
   test('Claude は段 2 でも素の合図', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const p = find(plan(db, at(LEVEL_2_AFTER_MS), { panes: PANES }), 'ashigaru1')!;
     expect(p.hardRecovery).toBe(false);
   });
@@ -214,7 +218,7 @@ describe('撃つ中身', () => {
   test('段 3 は CLI ごとの文脈消しの命令', () => {
     const db = seeded({ ashigaru1: 'codex' });
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const p = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES }), 'ashigaru1')!;
     expect(p.level).toBe(3);
     expect(p.text).toBe('/new'); // codex は /clear ではない
@@ -223,7 +227,7 @@ describe('撃つ中身', () => {
   test('段 3 の cursor は /new-chat（/clear は cursor に存在せぬ・旧 watcher 実証）', () => {
     const db = seeded({ ashigaru1: 'cursor' });
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const p = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES }), 'ashigaru1')!;
     expect(p.level).toBe(3);
     expect(p.text).toBe('/new-chat');
@@ -232,7 +236,7 @@ describe('撃つ中身', () => {
   test('段 3 の未知 CLI は /new へ倒す（codex に /clear を撃つと CLI ごと死ぬ）', () => {
     const db = seeded({ ashigaru1: 'mystery-cli' });
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const p = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES }), 'ashigaru1')!;
     expect(p.level).toBe(3);
     expect(p.text).toBe('/new');
@@ -241,7 +245,7 @@ describe('撃つ中身', () => {
   test('busy の者への段 3 は素の合図へ降ろして延期（codex は仕事中の /new を拒む）', () => {
     const db = seeded({ ashigaru1: 'codex' });
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const busy = new Set(['ashigaru1']);
     const p = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES, busy }), 'ashigaru1')!;
     expect(p.level).toBe(2); // 撃つのは素の合図
@@ -257,7 +261,7 @@ describe('撃つ中身', () => {
   test('busy が明ければ段 3 の文脈消しがそのまま届く', () => {
     const db = seeded({ ashigaru1: 'codex' });
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const p = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES, busy: new Set() }), 'ashigaru1')!;
     expect(p.level).toBe(3);
     expect(p.text).toBe('/new');
@@ -268,7 +272,7 @@ describe('うるさくせぬ手当て', () => {
   test('同じ段は間を置いて撃ち直す', () => {
     const db = seeded();
     unreadFor(db, 'karo');
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
     const first = find(plan(db, T0, { panes: PANES }), 'karo')!;
     record(db, first, T0);
 
@@ -283,7 +287,7 @@ describe('うるさくせぬ手当て', () => {
   test('段が上がったら間を置かずに撃つ', () => {
     const db = seeded();
     unreadFor(db, 'karo');
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
     record(db, find(plan(db, at(LEVEL_2_AFTER_MS - 1000), { panes: PANES }), 'karo')!, at(LEVEL_2_AFTER_MS - 1000));
     // 1 秒後だが段は 1 から 2 へ上がっておる
     const p = find(plan(db, at(LEVEL_2_AFTER_MS), { panes: PANES }), 'karo')!;
@@ -294,7 +298,7 @@ describe('うるさくせぬ手当て', () => {
   test('文脈消しは 5 分に一度まで。塞がれた間は素の合図へ落ちる', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     const first = find(plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES }), 'ashigaru1')!;
     expect(first.level).toBe(3);
     record(db, first, at(LEVEL_3_AFTER_MS));
@@ -316,7 +320,7 @@ describe('覚えの後始末', () => {
   test('片付いた者の覚えを消さぬと、次がいきなり段 3 から始まる', () => {
     const db = seeded();
     unreadFor(db, 'karo');
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
 
     // 10 分後に片付いた
     db.run('DELETE FROM inbox WHERE agent = ?', ['karo']);
@@ -325,7 +329,7 @@ describe('覚えの後始末', () => {
     // さらに後で新しい未読が来る
     unreadFor(db, 'karo');
     const later = at(LEVEL_3_AFTER_MS * 3);
-    markSince(db, 'karo', later);
+    startClockForTest(db, 'karo', later);
     const p = find(plan(db, later, { panes: PANES }), 'karo')!;
     expect(p.level).toBe(1); // 前の続きではなく、いま始まった扱い
   });
@@ -333,7 +337,7 @@ describe('覚えの後始末', () => {
   test('未読が無い者は並ばぬ', () => {
     const db = seeded();
     unreadFor(db, 'karo');
-    markSince(db, 'karo', T0);
+    startClockForTest(db, 'karo', T0);
     const ps = plan(db, T0, { panes: PANES });
     expect(ps.map((p) => p.agent)).toEqual(['karo']);
   });
@@ -343,7 +347,7 @@ describe('ペインが引けぬとき', () => {
   test('ペインが無ければ撃たぬ。黙らずに理由を出す', () => {
     const db = seeded();
     unreadFor(db, 'gunshi'); // PANES に居らぬ
-    markSince(db, 'gunshi', T0);
+    startClockForTest(db, 'gunshi', T0);
     const p = find(plan(db, T0, { panes: PANES }), 'gunshi')!;
     expect(p.send).toBe(false);
     expect(p.reason).toContain('ペインが見つからぬ');
@@ -406,7 +410,7 @@ describe('一回きりの明示（--wake-shogun）', () => {
   const withShogunUnread = () => {
     const db = seeded();
     unreadFor(db, ATTENDED_SILENT);
-    markSince(db, ATTENDED_SILENT, T0);
+    startClockForTest(db, ATTENDED_SILENT, T0);
     return db;
   };
 
@@ -452,7 +456,7 @@ describe('一回きりの明示（--wake-shogun）', () => {
   test('明示があっても、ほかの門は生きておる', () => {
     const db = seeded();
     unreadFor(db, 'gunshi'); // PANES に居らぬ
-    markSince(db, 'gunshi', T0);
+    startClockForTest(db, 'gunshi', T0);
     const p = find(plan(db, T0, { panes: PANES, wakeShogun: true }), 'gunshi')!;
     expect(p.send).toBe(false);
     expect(p.reason).toContain('ペインが見つからぬ');
@@ -536,7 +540,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
   test('三度消させても応えぬなら撃つのをやめる', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     afterResets(db, 'ashigaru1', GIVE_UP_AFTER_RESETS);
     const p = find(plan(db, at3(GIVE_UP_AFTER_RESETS), { panes: PANES }), 'ashigaru1')!;
     expect(p.send).toBe(false);
@@ -546,7 +550,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
   test('二度までは撃ち続ける（早々に諦めぬ）', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     afterResets(db, 'ashigaru1', GIVE_UP_AFTER_RESETS - 1);
     const p = find(plan(db, at3(GIVE_UP_AFTER_RESETS - 1), { panes: PANES }), 'ashigaru1')!;
     expect(p.send).toBe(true);
@@ -555,7 +559,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
   test('未読が片付けば数えは消え、次からまた撃てる', () => {
     const db = seeded();
     unreadFor(db, 'ashigaru1');
-    markSince(db, 'ashigaru1', T0);
+    startClockForTest(db, 'ashigaru1', T0);
     afterResets(db, 'ashigaru1', GIVE_UP_AFTER_RESETS);
     expect(find(plan(db, at3(GIVE_UP_AFTER_RESETS), { panes: PANES }), 'ashigaru1')!.send).toBe(false);
 
@@ -571,7 +575,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
         body: '次の用件',
       });
     });
-    markSince(db, 'ashigaru1', at3(GIVE_UP_AFTER_RESETS));
+    startClockForTest(db, 'ashigaru1', at3(GIVE_UP_AFTER_RESETS));
     const p = find(plan(db, at(1000 + LEVEL_3_AFTER_MS * 10), { panes: PANES }), 'ashigaru1')!;
     expect(p.send).toBe(true);
   });
@@ -587,7 +591,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
     const abandoned = () => {
       const db = seeded();
       unreadFor(db, 'ashigaru1', 3); // 閉じた司令の古い未読 3 件（誰も消さぬ）
-      markSince(db, 'ashigaru1', T0);
+      startClockForTest(db, 'ashigaru1', T0);
       afterResets(db, 'ashigaru1', GIVE_UP_AFTER_RESETS);
       return db;
     };
@@ -611,7 +615,7 @@ describe('諦める段 — 撃ち続けて良いことは無い', () => {
         revive(db, { agent: 'ashigaru1', by: 'karo', reason: 'ashigaru1 の pane は生きておるが応えぬ。人の手で確かめた' }),
       );
       expect(r.ok, r.message).toBe(true);
-      markSince(db, 'ashigaru1', NOW);
+      startClockForTest(db, 'ashigaru1', NOW);
       const p = find(plan(db, at3(GIVE_UP_AFTER_RESETS + 1), { panes: PANES }), 'ashigaru1')!;
       expect(p.send, '見放しが解けて撃てる').toBe(true);
     });

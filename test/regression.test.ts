@@ -12,7 +12,7 @@ import { syncRoster } from '../src/roster';
 import { trustRosterModels } from './model-limits';
 import { createCmd, assignTask } from '../src/dispatch';
 import { submitReport, submitQc, cmdDone, coverageOf } from '../src/report';
-import { plan, record, markSince, startClocks, LEVEL_3_AFTER_MS, REPEAT_MS, ATTENDED_SILENT } from '../src/nudge';
+import { plan, record, startClocks, LEVEL_3_AFTER_MS, REPEAT_MS, ATTENDED_SILENT } from '../src/nudge';
 import { setMode } from '../src/mode';
 import { take, live as liveClaims, release as releaseClaim, normalize as normalizeClaim, caseInsensitiveAt } from '../src/claim';
 import { patchFiles } from '../src/patchfile';
@@ -30,6 +30,11 @@ import type { Pane } from '../src/pane';
 
 const CRIT = ['試験が通ること', 'push しておらぬこと'];
 const EV = { 1: 'bun test 349 pass / exit 0', 2: 'git log origin/main..HEAD が 0 件' };
+
+/** 試験の未読時計は、本番と同じ一括更新の口から始める。 */
+function startClockForTest(db: ReturnType<typeof openStore>, _agent: string, now: Date): void {
+  startClocks(db, now, { autonomous: true });
+}
 
 function seeded() {
   const db = openStore({ path: ':memory:' });
@@ -178,7 +183,7 @@ describe('合図が守るべき相手を壊さぬ', () => {
   test('文脈消しの冷まし中に連射せぬ', () => {
     const { db } = seeded();
     unread(db, 'ashigaru2');
-    markSince(db, 'ashigaru2', T0);
+    startClockForTest(db, 'ashigaru2', T0);
     const first = plan(db, at(LEVEL_3_AFTER_MS), { panes: PANES }).find((p) => p.agent === 'ashigaru2')!;
     expect(first.level).toBe(3);
     record(db, first, at(LEVEL_3_AFTER_MS));
@@ -308,7 +313,7 @@ describe('散文のままだった禁止を構造へ', () => {
       'x',
     );
     const now = new Date();
-    markSince(db, ATTENDED_SILENT, now);
+    startClockForTest(db, ATTENDED_SILENT, now);
     const p = plan(db, now, {
       wakeShogun: true,
       panes: new Map([[ATTENDED_SILENT, { id: '%0', label: 'shogun:main.0' }]]),
