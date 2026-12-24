@@ -10,8 +10,8 @@
 //!
 //! | 借りるもの | Linux | Windows | macOS |
 //! |---|---|---|---|
-//! | 変化を待つ | inotify + poll | ReadDirectoryChangesW | kqueue / FSEvents |
-//! | 二重起動を防ぐ | flock(LOCK_EX\|LOCK_NB) | 名前つき Mutex / LockFileEx | flock |
+//! | 変化を待つ | inotify + poll | ReadDirectoryChangesW | kqueue（EVFILT_VNODE） |
+//! | 二重起動を防ぐ | flock(LOCK_EX\|LOCK_NB) | 名前つき Mutex / LockFileEx | flock(2) |
 //! | 手を呼ぶ | std::process | 同左（std が吸収済み） | 同左 |
 //!
 //! もう一つは試験。偽物 (`fake`) を挿せば、実際の時計もファイルも使わずに
@@ -89,5 +89,16 @@ mod linux_sys;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::Linux as Native;
+
+#[cfg(target_os = "macos")]
+mod macos_sys;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::Macos as Native;
+
+/// Native が守る約束を、実の OS で撃つ試験（Linux でも macOS でも同じ形で通る）。
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod contract;
 
 pub mod fake;
